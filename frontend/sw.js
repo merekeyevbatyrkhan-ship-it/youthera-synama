@@ -1,7 +1,7 @@
 /* Service worker: оболочка приложения работает без интернета,
  * последние ответы API (пробы, статус заявки) доступны офлайн.
  * При изменении файлов фронтенда увеличьте VERSION. */
-var VERSION = "synama-v4";
+var VERSION = "synama-v5";
 var SHELL = ["./", "index.html", "app.js", "styles.css", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", function (e) {

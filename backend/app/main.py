@@ -81,7 +81,7 @@ class RateLimiter:
 
 def create_app(settings: Settings | None = None, sender=send_telegram) -> FastAPI:
     settings = settings or Settings.from_env()
-    db = Database(settings.db_path)
+    db = Database(settings.db_path, settings.db_schema)
     catalog = Catalog(db)
     if settings.seed_test_data:
         catalog.seed_from_json(settings.seed_file)  # только если база пустая
@@ -206,6 +206,11 @@ def create_app(settings: Settings | None = None, sender=send_telegram) -> FastAP
                    "not_completed": "not_completed", "repeat": "repeat_invited"}
         if action not in mapping:
             raise ContactError("unknown_action")
+        if action == "confirm" and len(reply or "") < 5:
+            # Подтверждение без времени и места — школьнику некуда идти. Просим дописать.
+            page_lang = lang if lang in ("ru", "kk") else "ru"
+            return HTMLResponse(adult_page.render(row, probe, page_lang,
+                                                  error=adult_page.need_reply_message(page_lang)), status_code=400)
         service.transition(row, mapping[action], "adult",
                            adult_reply=reply if action == "confirm" else None,
                            adult_feedback=feedback if action == "completed" else None)

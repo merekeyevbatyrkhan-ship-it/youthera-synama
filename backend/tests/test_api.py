@@ -1,4 +1,6 @@
+import os
 import re
+import secrets
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,14 +22,18 @@ def client(tmp_path, sent):
         sent.append((chat_id, text))
         return True
 
-    s = Settings(db_path=str(tmp_path / "t.db"), frontend_dir=str(tmp_path / "none"),
+    # TEST_DATABASE_URL=postgresql://... — прогнать те же тесты на Postgres, каждый в своей схеме.
+    pg = os.getenv("TEST_DATABASE_URL")
+    s = Settings(db_path=pg or str(tmp_path / "t.db"), db_schema=f"test_{secrets.token_hex(4)}",
+                 frontend_dir=str(tmp_path / "none"),
                  public_base_url="https://synama.test", admin_token="secret",
                  telegram_bot_token="bot", telegram_bot_username="synama_bot",
                  telegram_team_chat_id="team", telegram_webhook_secret="hooksecret")
     app = create_app(s, sender=fake_sender)
     with app.state.catalog.db.connect() as c:  # у одного тестового взрослого подключён Telegram
         c.execute("UPDATE adults SET telegram_chat_id = '555' WHERE id = 'test-adult-05'")
-    return TestClient(app)
+    yield TestClient(app)
+    app.state.catalog.db.drop_schema()
 
 
 def adult_token(text):
@@ -111,7 +117,7 @@ def test_invalid_transitions(client, sent):
     at = adult_token(sent[-1][1])
     assert client.post(f"/a/{at}", data={"action": "repeat"}).status_code == 409
     client.post(f"/a/{at}", data={"action": "decline"})
-    assert client.post(f"/a/{at}", data={"action": "confirm"}).status_code == 409
+    assert client.post(f"/a/{at}", data={"action": "confirm", "reply": "Суббота 11:00"}).status_code == 409
 
 
 def test_admin_protected_and_manual_confirmation(client):

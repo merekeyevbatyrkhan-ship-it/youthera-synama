@@ -1,0 +1,13 @@
+# Секреты и локальные файлы не уходят на Vercel
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+backend/.venv
+**/__pycache__
+**/.pytest_cache
+backend/tests
+.claude
+tmp
+Dockerfile

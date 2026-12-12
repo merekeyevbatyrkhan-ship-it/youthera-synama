@@ -19,6 +19,7 @@ T = {
         "status": "Статус",
         "reply_label": "Когда и куда прийти (увидит только этот школьник). Не пишите личный номер — лучше адрес организации и время.",
         "reply_ph": "Например: суббота 11:00, ул. ..., вход со двора",
+        "need_reply": "Чтобы подтвердить, напишите день, время и место встречи.",
         "confirm": "Подтвердить",
         "decline": "Не могу",
         "completed": "Проба прошла",
@@ -52,6 +53,7 @@ T = {
         "status": "Мәртебе",
         "reply_label": "Қашан және қайда келу керек (тек осы оқушы көреді). Жеке нөміріңізді жазбаңыз — ұйымның мекенжайы мен уақыты жақсырақ.",
         "reply_ph": "Мысалы: сенбі 11:00, ... көшесі",
+        "need_reply": "Растау үшін кездесудің күнін, уақытын және орнын жазыңыз.",
         "confirm": "Растау",
         "decline": "Мүмкін емес",
         "completed": "Сынама өтті",
@@ -88,6 +90,7 @@ dt{font-size:13px;color:#6b6b66;margin-top:10px}dd{margin:2px 0 0;font-size:16px
 .badge.good{background:#e6f6ec;color:#17603a}
 .note{font-size:13px;color:#8a5a00;background:#fff8e6;border-radius:10px;padding:8px 10px}
 .ok{background:#e6f6ec;color:#17603a;padding:10px;border-radius:10px}
+.err{background:#fbe9e7;color:#b3261e;padding:10px;border-radius:10px}
 label{font-size:14px;display:block;margin-bottom:6px}
 textarea{width:100%;box-sizing:border-box;min-height:70px;font:inherit;padding:10px;border-radius:10px;border:1px solid #ccc}
 button{font:inherit;font-size:16px;border:0;border-radius:12px;padding:14px;width:100%;margin-top:10px;cursor:pointer}
@@ -99,7 +102,8 @@ a.plain{color:#1f6f5c}
 """
 
 
-def render(row, probe: dict, lang: str, message: str | None = None, links: dict | None = None) -> str:
+def render(row, probe: dict, lang: str, message: str | None = None, links: dict | None = None,
+           error: str | None = None) -> str:
     lang = lang if lang in T else "ru"
     tx = T[lang]
     card = localize(probe, lang)
@@ -112,7 +116,7 @@ def render(row, probe: dict, lang: str, message: str | None = None, links: dict 
     actions = ""
     if status == "requested":
         actions = (f'<label for="reply">{escape(tx["reply_label"])}</label>'
-                   f'<textarea id="reply" name="reply" maxlength="300" placeholder="{escape(tx["reply_ph"])}"></textarea>'
+                   f'<textarea id="reply" name="reply" maxlength="300" minlength="5" required placeholder="{escape(tx["reply_ph"])}"></textarea>'
                    + btn("confirm", tx["confirm"]) + btn("decline", tx["decline"], "secondary"))
     elif status == "confirmed":
         actions = (f'<label for="adult_feedback">{escape(tx["fb_label"])}</label>'
@@ -126,6 +130,8 @@ def render(row, probe: dict, lang: str, message: str | None = None, links: dict 
     feedback = (f'<div class="card"><dt>{escape(tx["feedback"])}</dt><dd>{escape(row["student_feedback"])}</dd></div>'
                 if row["student_feedback"] else "")
     flash = f'<p class="ok">{escape(message)}</p>' if message else ""
+    if error:
+        flash += f'<p class="err" role="alert">{escape(error)}</p>'
     test_note = f'<p class="note">{escape(tx["test_note"])}</p>' if probe["is_test"] else ""
     links = links or {}
     extra = ""
@@ -152,6 +158,10 @@ def render(row, probe: dict, lang: str, message: str | None = None, links: dict 
 <dt>{escape(tx["duration"])}</dt><dd>{escape(card["duration_label"])} · {escape(card["format_label"])}</dd>
 <dt>{escape(tx["status"])}</dt><dd><span class="badge{' good' if status in ('confirmed', 'completed', 'repeat_invited') else ''}">{escape(tx["statuses"].get(status, status))}</span></dd>
 </dl></div>{feedback}{form}{extra}</main></body></html>"""
+
+
+def need_reply_message(lang: str) -> str:
+    return T[lang if lang in T else "ru"]["need_reply"]
 
 
 def done_message(lang: str) -> str:

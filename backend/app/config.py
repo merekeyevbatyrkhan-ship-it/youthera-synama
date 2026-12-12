@@ -8,7 +8,8 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 @dataclass
 class Settings:
-    db_path: str = str(BACKEND_DIR / "synama.db")
+    db_path: str = str(BACKEND_DIR / "synama.db")  # файл SQLite или postgresql://... (Supabase)
+    db_schema: str = "synama"         # схема в Postgres; для SQLite не используется
     seed_file: str = str(BACKEND_DIR / "data" / "probes.json")  # тестовые пробы для пустой базы
     frontend_dir: str = str(BACKEND_DIR.parent / "frontend")
     public_base_url: str = "http://localhost:8000"
@@ -25,7 +26,8 @@ class Settings:
         d = cls()
         env = os.getenv
         return cls(
-            db_path=env("SYNAMA_DB", d.db_path),
+            db_path=env("DATABASE_URL") or env("SYNAMA_DB", d.db_path),
+            db_schema=env("SYNAMA_DB_SCHEMA", d.db_schema),
             seed_file=env("SYNAMA_SEED_FILE", d.seed_file),
             frontend_dir=env("SYNAMA_FRONTEND_DIR", d.frontend_dir),
             public_base_url=env("PUBLIC_BASE_URL", d.public_base_url).rstrip("/"),

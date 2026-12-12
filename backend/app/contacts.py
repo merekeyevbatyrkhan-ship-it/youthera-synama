@@ -11,6 +11,7 @@
 """
 import re
 import secrets
+from datetime import datetime, timedelta, timezone
 
 from .db import Database, now_iso
 from .i18n import duration_label, t
@@ -25,6 +26,7 @@ TRANSITIONS: dict[str, dict[str, set[str]]] = {
 ACTIVE = ("requested", "confirmed")  # занимают место у взрослого
 CONFIRMED_OR_LATER = ("confirmed", "completed", "not_completed", "repeat_invited")
 PASSPORT_STATUSES = ("completed", "repeat_invited")  # запись в паспорте проб
+REQUEST_HOLD_HOURS = 72  # сколько запрос без ответа держит место
 
 # Защита персональных данных несовершеннолетних: не принимаем телефоны, почту, ссылки.
 _PHONE = re.compile(r"(\d[\s\-()]*){7,}")
@@ -57,11 +59,16 @@ class ContactService:
 
     # ---------- чтение ----------
     def active_load(self) -> dict[str, int]:
-        """Сколько активных заявок у каждой пробы (для учёта мест)."""
+        """Сколько активных заявок у каждой пробы (для учёта мест).
+
+        Запрос без ответа дольше REQUEST_HOLD_HOURS место больше не держит: взрослый молчит,
+        а другие школьники не должны упираться в «мест нет».
+        """
+        stale = (datetime.now(timezone.utc) - timedelta(hours=REQUEST_HOLD_HOURS)).replace(microsecond=0).isoformat()
         with self.db.connect() as c:
             rows = c.execute(
                 f"SELECT probe_id, COUNT(*) n FROM contacts WHERE status IN ({','.join('?' * len(ACTIVE))}) "
-                "GROUP BY probe_id", ACTIVE).fetchall()
+                "AND NOT (status = 'requested' AND created_at < ?) GROUP BY probe_id", (*ACTIVE, stale)).fetchall()
         return {r["probe_id"]: r["n"] for r in rows}
 
     def by_student_token(self, token: str):
@@ -113,6 +120,8 @@ class ContactService:
         return {
             "status": row["status"],
             "status_label": t(lang, f"status.{row['status']}"),
+            # telegram — запрос ушёл взрослому; manual — его передаст команда; pending — ещё отправляется.
+            "delivery": row["notify_channel"],
             "nickname": row["nickname"],
             "grade": row["grade"],
             "probe": localize(probe, lang, include_where=confirmed) if probe else None,
@@ -152,11 +161,11 @@ class ContactService:
             cur = c.execute(
                 "INSERT INTO contacts(probe_id, adult_id, nickname, grade, lang, status, student_token, "
                 "adult_token, notify_channel, is_test_probe, is_demo, source, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
                 (probe_id, probe["adult_id"], nickname, grade, lang, "requested", student_token,
                  adult_token, "pending", int(probe["is_test"]), int(is_demo), source if source in ("app", "qr") else "app",
                  ts, ts))
-            contact_id = cur.lastrowid
+            contact_id = cur.fetchone()["id"]
             self._log(c, contact_id, "requested", "student")
         row = self.by_student_token(student_token)
 
@@ -215,11 +224,11 @@ class ContactService:
 
     def purge_old(self, days: int) -> int:
         """Обезличить заявки старше N дней (минимизация хранения данных)."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))).replace(microsecond=0).isoformat()
         with self.db.connect() as c:
             cur = c.execute(
                 "UPDATE contacts SET nickname = '—', student_feedback = NULL, adult_reply = NULL "
-                "WHERE nickname != '—' AND created_at < strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)",
-                (f"-{int(days)} days",))
+                "WHERE nickname != '—' AND created_at < ?", (cutoff,))
             return cur.rowcount
 
     # ---------- метрика ----------
@@ -231,7 +240,8 @@ class ContactService:
         with self.db.connect() as c:
             rows = c.execute(
                 "SELECT c.*, EXISTS(SELECT 1 FROM contact_events e WHERE e.contact_id = c.id "
-                "AND e.status = 'confirmed') AS was_confirmed FROM contacts c").fetchall()
+                "AND e.status = 'confirmed') AS was_confirmed, a.is_test AS adult_is_test, "
+                "a.consent_at AS adult_consent_at FROM contacts c LEFT JOIN adults a ON a.id = c.adult_id").fetchall()
 
         def summarize(rs):
             confirmed = [r for r in rs if r["was_confirmed"]]
@@ -247,7 +257,9 @@ class ContactService:
                 "confirmation_rate": round(len(confirmed) / len(rs), 3) if rs else None,
             }
 
-        real = [r for r in rows if not r["is_test_probe"] and not r["is_demo"]]
+        # Реальный контакт: реальная проба, не демо команды, и взрослый реальный и с согласием.
+        real = [r for r in rows if not r["is_test_probe"] and not r["is_demo"]
+                and r["adult_is_test"] == 0 and r["adult_consent_at"]]
         return {
             "metric": "Подтверждённые второй стороной контакты школьника с местной возможностью",
             "baseline": 0,

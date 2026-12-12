@@ -41,7 +41,8 @@ var I18N = {
     nick: "Как тебя назвать?",
     nick_hint: "Имя или ник. Не пиши телефон, фамилию и адрес.",
     send: "Отправить запрос", sending: "Отправляем…",
-    sent: "Запрос отправлен! Ответ взрослого появится здесь.",
+    sent: "Запрос отправлен взрослому! Ответ появится здесь.",
+    sent_manual: "Заявка принята. Команда «Сынамы» передаст её взрослому — ответ появится здесь.",
     nav_home: "Подбор", nav_mine: "Мои пробы",
     mine_title: "Мои пробы",
     mine_empty: "Здесь появятся пробы, на которые ты отправишь запрос.",
@@ -57,6 +58,7 @@ var I18N = {
     offline: "Нет интернета — показана сохранённая версия.",
     cancel: "Отменить запрос", cancel_confirm: "Точно отменить запрос?",
     waiting: "Обычно взрослые отвечают в течение дня. Загляни сюда позже.",
+    waiting_manual: "Взрослый пока не подключил Telegram, поэтому заявку ему передаёт команда. Обычно это занимает до суток.",
     result_q: "Получилось пройти пробу?",
     yes: "Да", no: "Нет",
     liked_q: "Понравилось направление?",
@@ -113,7 +115,8 @@ var I18N = {
     nick: "Сені қалай атайық?",
     nick_hint: "Атың немесе лақап атың. Телефон, тегің мен мекенжайыңды жазба.",
     send: "Сұраныс жіберу", sending: "Жіберілуде…",
-    sent: "Сұраныс жіберілді! Ересектің жауабы осында шығады.",
+    sent: "Сұраныс ересекке жіберілді! Жауабы осында шығады.",
+    sent_manual: "Өтінім қабылданды. «Сынама» командасы оны ересекке жеткізеді — жауабы осында шығады.",
     nav_home: "Іріктеу", nav_mine: "Сынамаларым",
     mine_title: "Менің сынамаларым",
     mine_empty: "Сұраныс жіберген сынамаларың осында көрінеді.",
@@ -129,6 +132,7 @@ var I18N = {
     offline: "Интернет жоқ — сақталған нұсқа көрсетілді.",
     cancel: "Сұранысты болдырмау", cancel_confirm: "Сұранысты шынымен болдырмайсың ба?",
     waiting: "Әдетте ересектер бір күн ішінде жауап береді. Кейінірек қара.",
+    waiting_manual: "Ересек әлі Telegram-ды қоспаған, сондықтан өтінімді оған команда жеткізеді. Әдетте бір тәулікке дейін.",
     result_q: "Сынамадан өте алдың ба?",
     yes: "Иә", no: "Жоқ",
     liked_q: "Бағыт ұнады ма?",
@@ -341,7 +345,7 @@ function sendRequest(form) {
       store.cache[d.student_token] = d;
       if (store.tried.indexOf(id) < 0) store.tried.push(id);
       save();
-      ui.flash = tr("sent"); ui.source = null;
+      ui.flash = d.notify_channel === "telegram" ? tr("sent") : tr("sent_manual"); ui.source = null;
       location.hash = "#/card/" + d.student_token;
     }, function (e) {
       err.textContent = errText(e.code); btn.disabled = false; btn.textContent = tr("send");
@@ -386,7 +390,7 @@ function renderCard(token, d, keepScroll, keepFlash) {
   if (ui.offline) html += '<p class="note">' + esc(tr("offline")) + "</p>";
   html += '<div class="card-head"><span class="status ' + esc(s) + '">' + esc(d.status_label) + "</span>" +
     "<h1>" + esc(p.title) + '</h1><p class="muted">' + esc(p.adult_role) + " · " + esc(p.org) + "</p></div>";
-  if (s === "requested") html += '<p class="note">' + esc(tr("waiting")) + "</p>";
+  if (s === "requested") html += '<p class="note">' + esc(tr(d.delivery === "telegram" ? "waiting" : "waiting_manual")) + "</p>";
   if (d.adult_reply) html += '<div class="reply"><b>' + esc(tr("adult_reply")) + "</b>" + esc(d.adult_reply) + "</div>";
   html += '<dl class="info">' + infoRow(tr("what"), p.what_to_do) + infoRow(tr("success"), p.success) +
     infoRow(tr("question"), p.question) + infoRow(tr("where"), p.where) +
@@ -447,7 +451,9 @@ function cardAction(act, token) {
     if (!confirm(tr("erase_confirm"))) return;
     api("/api/contacts/" + encodeURIComponent(token), { method: "DELETE" }).then(function () {
       store.contacts = store.contacts.filter(function (c) { return c.token !== token; });
-      delete store.cache[token]; save();
+      delete store.cache[token];
+      if (!store.contacts.length) store.nick = "";
+      save(); forgetOffline(token);
       alert(tr("erased")); location.hash = "#/mine";
     }, function (e) { alert(errText(e.code)); });
   }
@@ -460,6 +466,20 @@ function passportBlock(d) {
     '<span class="muted">' + esc(p.verified_by_adult ? tr("passport_by_adult") : tr("passport_by_student")) + "</span>" +
     (d.adult_feedback ? "<p><i>" + esc(tr("adult_feedback")) + ":</i> «" + esc(d.adult_feedback) + "»</p>" : "") +
     '<a class="btn" href="' + esc(p.url) + '">' + esc(tr("passport_open")) + "</a></div>";
+}
+
+// Стереть из кэша service worker сохранённые ответы сервера по этой заявке.
+function forgetOffline(token) {
+  if (!window.caches) return;
+  caches.keys().then(function (keys) {
+    keys.forEach(function (k) {
+      caches.open(k).then(function (cache) {
+        cache.keys().then(function (reqs) {
+          reqs.forEach(function (r) { if (r.url.indexOf(encodeURIComponent(token)) >= 0 || r.url.indexOf(token) >= 0) cache.delete(r); });
+        });
+      });
+    });
+  });
 }
 
 // #/mine
@@ -481,6 +501,25 @@ function viewMine() {
       '<span class="arrow" aria-hidden="true">›</span></a>';
   }).join("");
   setView(html);
+  refreshMine();
+}
+
+// Свежие статусы и тексты на выбранном языке: ответ взрослого виден в списке без захода в карточку.
+var mineRefreshing = false;
+function refreshMine() {
+  if (mineRefreshing || !store.contacts.length) return;
+  mineRefreshing = true;
+  var jobs = store.contacts.map(function (c) {
+    return api("/api/contacts/" + encodeURIComponent(c.token) + "?lang=" + store.lang).then(function (d) {
+      var old = store.cache[c.token] || {};
+      store.cache[c.token] = d; updateTitle(c.token, d);
+      return old.status !== d.status || old.status_label !== d.status_label || old.probe && d.probe && old.probe.title !== d.probe.title;
+    }, function () { return false; });
+  });
+  Promise.all(jobs).then(function (changed) {
+    mineRefreshing = false; save();
+    if (changed.some(Boolean) && location.hash === "#/mine") viewMine();
+  });
 }
 
 // ---------- маршрутизация и события ----------

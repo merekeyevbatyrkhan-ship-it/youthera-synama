@@ -108,8 +108,9 @@ def match(probes: list[dict], q: MatchQuery, load: dict[str, int], limit: int = 
         is_primary = q.interest is None or q.interest in p["interests"]
         scored.append({"probe": p, "score": s, "reasons": reasons,
                        "match": "primary" if is_primary else "alternative"})
-    # Сначала совпадающие по интересу, потом по баллам, при равенстве — короче, потом id.
-    scored.sort(key=lambda r: (r["match"] != "primary", -r["score"],
+    # Сначала совпадающие по интересу; внутри — реальные пробы раньше тестовых, потом по баллам,
+    # при равенстве — короче, потом id. Так реальная проба не вытесняется тремя тестовыми.
+    scored.sort(key=lambda r: (r["match"] != "primary", r["probe"]["is_test"], -r["score"],
                                r["probe"]["duration_hours"], r["probe"]["id"]))
     return scored[:limit]
 

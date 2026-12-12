@@ -68,7 +68,7 @@ def poll_forever(settings) -> None:  # pragma: no cover — ручной реж�
     from .notify import Notifier
     from .probes import Catalog
 
-    catalog = Catalog(Database(settings.db_path))
+    catalog = Catalog(Database(settings.db_path, settings.db_schema))
     notifier = Notifier(settings.telegram_bot_token, settings.telegram_team_chat_id)
     telegram_call(settings.telegram_bot_token, "deleteWebhook", {})
     offset = 0

@@ -123,9 +123,12 @@ class Catalog:
                      chat_id: str | None, consent: bool) -> None:
         with self.db.connect() as c:
             c.execute("UPDATE adults SET name = ?, lang = ?, contact_note = ?, telegram_chat_id = ?, "
-                      "consent_at = CASE WHEN ? THEN COALESCE(consent_at, ?) ELSE NULL END WHERE id = ?",
+                      "consent_at = CASE WHEN ? = 1 THEN COALESCE(consent_at, ?) ELSE NULL END WHERE id = ?",
                       (name.strip(), norm_lang(lang), contact_note or None, chat_id or None, int(consent),
                        now_iso(), adult_id))
+            if not consent:  # согласие отозвано — его пробы больше не принимают заявки
+                c.execute("UPDATE probes SET status = 'hidden', updated_at = ? "
+                          "WHERE adult_id = ? AND status = 'active' AND is_test = 0", (now_iso(), adult_id))
 
     def link_telegram(self, code: str, chat_id: str):
         adult = self.adult_by_link_code(code)
@@ -140,12 +143,21 @@ class Catalog:
         p.update({
             "id": row["id"], "adult_id": row["adult_id"], "adult_lang": row["adult_lang"],
             "status": row["status"], "is_test": bool(row["is_test"]), "source": row["source"],
-            "adult_confirmed": row["status"] == "active",
+            # Взрослый подтвердил участие: проба включена и (для реальной) согласие не отозвано.
+            "adult_confirmed": row["status"] == "active" and (
+                bool(row["is_test"]) or (not row["adult_is_test"] and bool(row["adult_consent_at"]))),
         })
         p.setdefault("skills", [])
         return p
 
-    _SELECT = "SELECT p.*, a.lang AS adult_lang FROM probes p JOIN adults a ON a.id = p.adult_id"
+    _SELECT = ("SELECT p.*, a.lang AS adult_lang, a.is_test AS adult_is_test, a.consent_at AS adult_consent_at "
+               "FROM probes p JOIN adults a ON a.id = p.adult_id")
+
+    def _check_real(self, adult_id: str) -> None:
+        """Реальной (идёт в метрику) может быть только проба реального взрослого, давшего согласие."""
+        adult = self.get_adult(adult_id)
+        if not adult or adult["is_test"] or not adult["consent_at"]:
+            raise ProbeDataError("реальной может быть только проба реального взрослого с согласием")
 
     def get(self, probe_id: str) -> dict | None:
         with self.db.connect() as c:
@@ -155,7 +167,9 @@ class Catalog:
     def all(self) -> list[dict]:
         """Только активные пробы — их видят школьники."""
         with self.db.connect() as c:
-            rows = c.execute(self._SELECT + " WHERE p.status = 'active' ORDER BY p.id").fetchall()
+            rows = c.execute(self._SELECT + " WHERE p.status = 'active' "
+                             "AND (p.is_test = 1 OR (a.is_test = 0 AND a.consent_at IS NOT NULL)) "
+                             "ORDER BY p.id").fetchall()
         return [self._row_to_probe(r) for r in rows]
 
     def list_all(self) -> list[dict]:
@@ -170,6 +184,8 @@ class Catalog:
             raise ProbeDataError("неверный статус")
         if not self.get_adult(adult_id):
             raise ProbeDataError("взрослый не найден")
+        if not is_test:
+            self._check_real(adult_id)
         probe_id = probe_id or p.get("id") or new_id("probe")
         p = {**p, "id": probe_id}
         validate_probe(p)
@@ -191,12 +207,17 @@ class Catalog:
             c.execute("UPDATE probes SET status = ?, updated_at = ? WHERE id = ?", (status, now_iso(), probe_id))
 
     def set_test(self, probe_id: str, is_test: bool) -> None:
+        if not is_test:
+            probe = self.get(probe_id)
+            if not probe:
+                raise ProbeDataError("проба не найдена")
+            self._check_real(probe["adult_id"])
         with self.db.connect() as c:
             c.execute("UPDATE probes SET is_test = ?, updated_at = ? WHERE id = ?", (int(is_test), now_iso(), probe_id))
 
     def count(self) -> int:
         with self.db.connect() as c:
-            return c.execute("SELECT COUNT(*) FROM probes").fetchone()[0]
+            return c.execute("SELECT COUNT(*) AS n FROM probes").fetchone()["n"]
 
     # ---------- начальные данные ----------
     def seed_from_json(self, path: str) -> int:

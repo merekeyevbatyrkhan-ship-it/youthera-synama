@@ -8,3 +8,5 @@ backend/data/adults.private.json
 *.db-wal
 *.db-shm
 .claude/
+.vercel
+.env*

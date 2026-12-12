@@ -134,7 +134,7 @@ def register(app, catalog, service, notifier, settings, limiter):
 
     # ---------- пробы ----------
     @app.get("/admin/probes", response_class=HTMLResponse)
-    def probes_list(request: Request):
+    def probes_list(request: Request, err: str = ""):
         if (r := guard(request)):
             return r
         load = service.active_load()
@@ -158,7 +158,9 @@ def register(app, catalog, service, notifier, settings, limiter):
 <td>{esc(a["name"] if a else p["adult_id"])}<br><span class="small">{"TG ✅" if a and a["telegram_chat_id"] else "TG —"}</span></td>
 <td><span class="tag {p["status"]}">{STATUS_RU[p["status"]]}</span> <span class="tag {"test" if p["is_test"] else "real"}">{"тест" if p["is_test"] else "реальная"}</span></td>
 <td>{load.get(p["id"], 0)} / {p["capacity"]}</td><td class="actions">{actions}</td></tr>""")
-        body = f"""{nav()}<h1>Пробы</h1><p><a class="btn" href="/admin/probes/new">+ Добавить пробу</a></p>
+        notice = ('<p class="err">Реальной может быть только проба реального взрослого, который дал согласие. '
+                  'Сначала отметьте согласие в разделе «Взрослые».</p>' if err == "real" else "")
+        body = f"""{nav()}<h1>Пробы</h1>{notice}<p><a class="btn" href="/admin/probes/new">+ Добавить пробу</a></p>
 <p class="small muted">Школьники видят только активные пробы. Реальная проба — взрослый согласился и подтверждён командой.</p>
 <div class="scroll"><table><tr><th>Проба</th><th>Взрослый</th><th>Статус</th><th>Занято мест</th><th>Действия</th></tr>{"".join(rows)}</table></div>"""
         return page("Пробы", body, wide=True)
@@ -173,7 +175,10 @@ def register(app, catalog, service, notifier, settings, limiter):
         elif action == "hide":
             catalog.set_status(probe_id, "hidden")
         elif action in ("real", "test"):
-            catalog.set_test(probe_id, action == "test")
+            try:
+                catalog.set_test(probe_id, action == "test")
+            except ProbeDataError:
+                return RedirectResponse("/admin/probes?err=real", status_code=303)
         return RedirectResponse("/admin/probes", status_code=303)
 
     def probe_form(p: dict | None, error: str | None = None) -> str:
