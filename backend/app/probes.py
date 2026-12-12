@@ -1,0 +1,216 @@
+"""Пробы и взрослые: хранение в SQLite, проверка данных, публичная карточка на нужном языке.
+
+Проба в виде словаря (так её видит алгоритм подбора):
+  id, adult_id, adult_lang, status, is_test, adult_confirmed (= status == 'active'),
+  interests, format, duration_hours, min_grade, max_grade, capacity, district, skills,
+  ru {title, what_to_do, success, question, adult_role, org, where}, kk {...}
+"""
+import json
+import secrets
+from pathlib import Path
+
+from .db import Database, now_iso
+from .i18n import duration_label, norm_lang, t
+
+INTERESTS = ("hands", "tech", "people")
+FORMATS = ("task", "talk", "visit")
+DISTRICTS = ("center", "north_east", "depot", "zachagansk", "online")
+STATUSES = ("pending", "active", "hidden")
+TEXT_FIELDS = ("title", "what_to_do", "success", "question", "adult_role", "org", "where")
+REQUIRED_TEXT = ("title", "what_to_do", "success", "adult_role", "org")
+DATA_FIELDS = ("interests", "format", "duration_hours", "min_grade", "max_grade", "capacity",
+               "district", "skills", "ru", "kk")
+
+
+class ProbeDataError(ValueError):
+    pass
+
+
+def validate_probe(p: dict) -> None:
+    pid = p.get("id", "?")
+    for k in ("interests", "format", "duration_hours", "min_grade", "max_grade", "capacity", "district"):
+        if k not in p:
+            raise ProbeDataError(f"probe {pid}: нет поля {k}")
+    if not p["interests"] or any(i not in INTERESTS for i in p["interests"]):
+        raise ProbeDataError(f"probe {pid}: неверные interests")
+    if p["format"] not in FORMATS:
+        raise ProbeDataError(f"probe {pid}: неверный format")
+    if p["district"] not in DISTRICTS:
+        raise ProbeDataError(f"probe {pid}: неверный district")
+    if not (7 <= int(p["min_grade"]) <= int(p["max_grade"]) <= 12):
+        raise ProbeDataError(f"probe {pid}: неверный диапазон классов")
+    if not (0 < float(p["duration_hours"]) <= 40) or not (1 <= int(p["capacity"]) <= 50):
+        raise ProbeDataError(f"probe {pid}: неверная длительность или число мест")
+    # Достаточно одного языка целиком: второй подставится из него, пока команда не переведёт.
+    if not any(all((p.get(lang) or {}).get(f) for f in REQUIRED_TEXT) for lang in ("ru", "kk")):
+        raise ProbeDataError(f"probe {pid}: нужны тексты {REQUIRED_TEXT} хотя бы на одном языке")
+
+
+def localize(p: dict, lang: str, include_where: bool = True) -> dict:
+    """Публичная карточка пробы. Приватное (контакты взрослого) сюда не попадает."""
+    lang = norm_lang(lang)
+    other = "kk" if lang == "ru" else "ru"
+
+    def text(f):
+        return (p.get(lang) or {}).get(f) or (p.get(other) or {}).get(f) or ""
+
+    card = {
+        "id": p["id"],
+        "interests": p["interests"],
+        "format": p["format"],
+        "format_label": t(lang, f"format.{p['format']}"),
+        "duration_hours": p["duration_hours"],
+        "duration_label": duration_label(p["duration_hours"], lang),
+        "min_grade": p["min_grade"],
+        "max_grade": p["max_grade"],
+        "district": p["district"],
+        "district_label": t(lang, f"district.{p['district']}"),
+        "adult_lang": p["adult_lang"],
+        "is_test": p["is_test"],
+        **{f: text(f) for f in TEXT_FIELDS if f != "where"},
+    }
+    if include_where:
+        card["where"] = text("where")
+    return card
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}-{secrets.token_hex(4)}"
+
+
+class Catalog:
+    """Доступ к пробам и взрослым в БД."""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    # ---------- взрослые ----------
+    def create_adult(self, name: str, lang: str = "ru", contact_note: str | None = None,
+                     is_test: bool = False, consent: bool = False, adult_id: str | None = None,
+                     chat_id: str | None = None) -> str:
+        adult_id = adult_id or new_id("adult")
+        with self.db.connect() as c:
+            c.execute("INSERT INTO adults(id, name, lang, contact_note, telegram_chat_id, link_code, consent_at, "
+                      "is_test, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (adult_id, name.strip(), norm_lang(lang), contact_note, chat_id, secrets.token_urlsafe(9),
+                       now_iso() if consent else None, int(is_test), now_iso()))
+        return adult_id
+
+    def get_adult(self, adult_id: str):
+        with self.db.connect() as c:
+            return c.execute("SELECT * FROM adults WHERE id = ?", (adult_id,)).fetchone()
+
+    def adult_by_link_code(self, code: str):
+        with self.db.connect() as c:
+            return c.execute("SELECT * FROM adults WHERE link_code = ?", (code,)).fetchone()
+
+    def list_adults(self):
+        with self.db.connect() as c:
+            return c.execute(
+                "SELECT a.*, (SELECT COUNT(*) FROM probes p WHERE p.adult_id = a.id) AS probes "
+                "FROM adults a ORDER BY a.is_test, a.created_at DESC").fetchall()
+
+    def update_adult(self, adult_id: str, name: str, lang: str, contact_note: str | None,
+                     chat_id: str | None, consent: bool) -> None:
+        with self.db.connect() as c:
+            c.execute("UPDATE adults SET name = ?, lang = ?, contact_note = ?, telegram_chat_id = ?, "
+                      "consent_at = CASE WHEN ? THEN COALESCE(consent_at, ?) ELSE NULL END WHERE id = ?",
+                      (name.strip(), norm_lang(lang), contact_note or None, chat_id or None, int(consent),
+                       now_iso(), adult_id))
+
+    def link_telegram(self, code: str, chat_id: str):
+        adult = self.adult_by_link_code(code)
+        if adult:
+            with self.db.connect() as c:
+                c.execute("UPDATE adults SET telegram_chat_id = ? WHERE id = ?", (str(chat_id), adult["id"]))
+        return adult
+
+    # ---------- пробы ----------
+    def _row_to_probe(self, row) -> dict:
+        p = json.loads(row["data"])
+        p.update({
+            "id": row["id"], "adult_id": row["adult_id"], "adult_lang": row["adult_lang"],
+            "status": row["status"], "is_test": bool(row["is_test"]), "source": row["source"],
+            "adult_confirmed": row["status"] == "active",
+        })
+        p.setdefault("skills", [])
+        return p
+
+    _SELECT = "SELECT p.*, a.lang AS adult_lang FROM probes p JOIN adults a ON a.id = p.adult_id"
+
+    def get(self, probe_id: str) -> dict | None:
+        with self.db.connect() as c:
+            row = c.execute(self._SELECT + " WHERE p.id = ?", (probe_id,)).fetchone()
+        return self._row_to_probe(row) if row else None
+
+    def all(self) -> list[dict]:
+        """Только активные пробы — их видят школьники."""
+        with self.db.connect() as c:
+            rows = c.execute(self._SELECT + " WHERE p.status = 'active' ORDER BY p.id").fetchall()
+        return [self._row_to_probe(r) for r in rows]
+
+    def list_all(self) -> list[dict]:
+        with self.db.connect() as c:
+            rows = c.execute(self._SELECT + " ORDER BY CASE p.status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 "
+                             "ELSE 2 END, p.is_test, p.updated_at DESC").fetchall()
+        return [self._row_to_probe(r) for r in rows]
+
+    def save_probe(self, p: dict, adult_id: str, status: str, is_test: bool,
+                   source: str = "team", probe_id: str | None = None) -> str:
+        if status not in STATUSES:
+            raise ProbeDataError("неверный статус")
+        if not self.get_adult(adult_id):
+            raise ProbeDataError("взрослый не найден")
+        probe_id = probe_id or p.get("id") or new_id("probe")
+        p = {**p, "id": probe_id}
+        validate_probe(p)
+        data = json.dumps({k: p[k] for k in DATA_FIELDS if k in p}, ensure_ascii=False)
+        ts = now_iso()
+        with self.db.connect() as c:
+            c.execute(
+                "INSERT INTO probes(id, adult_id, data, status, is_test, source, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET adult_id = excluded.adult_id, "
+                "data = excluded.data, status = excluded.status, is_test = excluded.is_test, "
+                "updated_at = excluded.updated_at",
+                (probe_id, adult_id, data, status, int(is_test), source, ts, ts))
+        return probe_id
+
+    def set_status(self, probe_id: str, status: str) -> None:
+        if status not in STATUSES:
+            raise ProbeDataError("неверный статус")
+        with self.db.connect() as c:
+            c.execute("UPDATE probes SET status = ?, updated_at = ? WHERE id = ?", (status, now_iso(), probe_id))
+
+    def set_test(self, probe_id: str, is_test: bool) -> None:
+        with self.db.connect() as c:
+            c.execute("UPDATE probes SET is_test = ?, updated_at = ? WHERE id = ?", (int(is_test), now_iso(), probe_id))
+
+    def count(self) -> int:
+        with self.db.connect() as c:
+            return c.execute("SELECT COUNT(*) FROM probes").fetchone()[0]
+
+    # ---------- начальные данные ----------
+    def seed_from_json(self, path: str) -> int:
+        """Если база пустая — загрузить тестовые пробы из JSON (все помечены is_test)."""
+        if self.count() > 0 or not Path(path).exists():
+            return 0
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        n = 0
+        for i, p in enumerate(raw["probes"], 1):
+            adult_id = p["adult_id"]
+            if not self.get_adult(adult_id):
+                self.create_adult(f"Тестовый взрослый {i}", p.get("adult_lang", "ru"),
+                                  is_test=True, consent=True, adult_id=adult_id)
+            self.save_probe(p, adult_id, "active" if p.get("adult_confirmed", True) else "pending",
+                            is_test=p.get("is_test", True), source="seed", probe_id=p["id"])
+            n += 1
+        return n
+
+
+class CityInfo:
+    """Город и пометка о данных — из JSON (меняются редко)."""
+
+    def __init__(self, path: str):
+        raw = json.loads(Path(path).read_text(encoding="utf-8")) if Path(path).exists() else {}
+        self.city = raw.get("city", {"ru": "Уральск", "kk": "Орал"})
+        self.data_note = raw.get("data_note", {})

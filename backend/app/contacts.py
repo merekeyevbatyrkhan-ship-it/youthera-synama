@@ -1,0 +1,257 @@
+"""Заявки школьника к взрослому: создание, машина статусов, метрика.
+
+Машина статусов (кто какой переход может сделать):
+
+    requested ──adult──▶ confirmed ──student/adult──▶ completed ──adult──▶ repeat_invited
+        │                    │
+        ├─adult──▶ declined  ├─student/adult──▶ not_completed
+        └─student─▶ cancelled└─student──▶ cancelled
+
+Каждый переход пишется в contact_events — это и есть журнал контактов для метрики.
+"""
+import re
+import secrets
+
+from .db import Database, now_iso
+from .i18n import duration_label, t
+from .probes import localize
+
+TRANSITIONS: dict[str, dict[str, set[str]]] = {
+    "requested": {"confirmed": {"adult"}, "declined": {"adult"}, "cancelled": {"student"}},
+    "confirmed": {"completed": {"student", "adult"}, "not_completed": {"student", "adult"},
+                  "cancelled": {"student"}},
+    "completed": {"repeat_invited": {"adult"}},
+}
+ACTIVE = ("requested", "confirmed")  # занимают место у взрослого
+CONFIRMED_OR_LATER = ("confirmed", "completed", "not_completed", "repeat_invited")
+
+# Защита персональных данных несовершеннолетних: не принимаем телефоны, почту, ссылки.
+_PHONE = re.compile(r"(\d[\s\-()]*){7,}")
+_EMAIL_OR_LINK = re.compile(r"@|https?://|www\.|t\.me/", re.IGNORECASE)
+
+
+class ContactError(Exception):
+    def __init__(self, code: str, status: int = 400):
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+def contains_personal_data(text: str) -> bool:
+    return bool(_PHONE.search(text) or _EMAIL_OR_LINK.search(text))
+
+
+def can_transition(current: str, new: str, actor: str) -> bool:
+    if actor == "admin":  # команда фиксирует подтверждение, полученное вне продукта
+        return new in TRANSITIONS.get(current, {})
+    return actor in TRANSITIONS.get(current, {}).get(new, set())
+
+
+class ContactService:
+    def __init__(self, db: Database, catalog, notifier, public_base_url: str):
+        self.db = db
+        self.catalog = catalog
+        self.notifier = notifier
+        self.base_url = public_base_url
+
+    # ---------- чтение ----------
+    def active_load(self) -> dict[str, int]:
+        """Сколько активных заявок у каждой пробы (для учёта мест)."""
+        with self.db.connect() as c:
+            rows = c.execute(
+                f"SELECT probe_id, COUNT(*) n FROM contacts WHERE status IN ({','.join('?' * len(ACTIVE))}) "
+                "GROUP BY probe_id", ACTIVE).fetchall()
+        return {r["probe_id"]: r["n"] for r in rows}
+
+    def by_student_token(self, token: str):
+        with self.db.connect() as c:
+            row = c.execute("SELECT * FROM contacts WHERE student_token = ?", (token,)).fetchone()
+        if not row:
+            raise ContactError("contact_not_found", 404)
+        return row
+
+    def by_adult_token(self, token: str):
+        with self.db.connect() as c:
+            row = c.execute("SELECT * FROM contacts WHERE adult_token = ?", (token,)).fetchone()
+        if not row:
+            raise ContactError("contact_not_found", 404)
+        return row
+
+    def by_id(self, contact_id: int):
+        with self.db.connect() as c:
+            row = c.execute("SELECT * FROM contacts WHERE id = ?", (contact_id,)).fetchone()
+        if not row:
+            raise ContactError("contact_not_found", 404)
+        return row
+
+    def adult_link(self, adult_token: str) -> str:
+        return f"{self.base_url}/a/{adult_token}"
+
+    def adult_message(self, row) -> str:
+        probe = self.catalog.get(row["probe_id"])
+        lang = probe["adult_lang"]
+        card = localize(probe, lang)
+        return t(lang, "adult_msg", nickname=row["nickname"], grade=row["grade"], title=card["title"],
+                 duration=duration_label(probe["duration_hours"], lang),
+                 link=self.adult_link(row["adult_token"]))
+
+    def student_view(self, row, lang: str) -> dict:
+        """Карточка для школьника. Место пробы показываем только после подтверждения."""
+        probe = self.catalog.get(row["probe_id"])
+        confirmed = row["status"] in CONFIRMED_OR_LATER
+        return {
+            "status": row["status"],
+            "status_label": t(lang, f"status.{row['status']}"),
+            "nickname": row["nickname"],
+            "grade": row["grade"],
+            "probe": localize(probe, lang, include_where=confirmed) if probe else None,
+            "adult_reply": row["adult_reply"] if confirmed else None,
+            "student_feedback": row["student_feedback"],
+            "safety": t(lang, "safety"),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    # ---------- запись ----------
+    def _log(self, c, contact_id: int, status: str, actor: str, note: str | None = None):
+        c.execute("INSERT INTO contact_events(contact_id, status, actor, note, at) VALUES (?,?,?,?,?)",
+                  (contact_id, status, actor, note, now_iso()))
+
+    def create(self, probe_id: str, nickname: str, grade: int, lang: str, is_demo: bool = False) -> dict:
+        probe = self.catalog.get(probe_id)
+        if not probe or not probe.get("adult_confirmed"):
+            raise ContactError("probe_not_found", 404)
+        if not (probe["min_grade"] <= grade <= probe["max_grade"]):
+            raise ContactError("grade_not_allowed")
+        nickname = " ".join(nickname.split())
+        if contains_personal_data(nickname):
+            raise ContactError("no_personal_data")
+        if self.active_load().get(probe_id, 0) >= probe["capacity"]:
+            raise ContactError("probe_full", 409)
+
+        student_token = secrets.token_urlsafe(16)
+        adult_token = secrets.token_urlsafe(16)
+        ts = now_iso()
+        with self.db.connect() as c:
+            cur = c.execute(
+                "INSERT INTO contacts(probe_id, adult_id, nickname, grade, lang, status, student_token, "
+                "adult_token, notify_channel, is_test_probe, is_demo, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (probe_id, probe["adult_id"], nickname, grade, lang, "requested", student_token,
+                 adult_token, "pending", int(probe["is_test"]), int(is_demo), ts, ts))
+            contact_id = cur.lastrowid
+            self._log(c, contact_id, "requested", "student")
+        row = self.by_student_token(student_token)
+
+        message = self.adult_message(row)
+        adult = self.catalog.get_adult(probe["adult_id"])
+        team_message = t("ru", "team_msg", adult_id=f"{adult['name']} / {adult['id']}" if adult else probe["adult_id"],
+                         message=message)
+        button = (t(probe["adult_lang"], "open_request"), self.adult_link(adult_token))
+        channel = self.notifier.notify_adult(adult, message, team_message, button)
+        with self.db.connect() as c:
+            c.execute("UPDATE contacts SET notify_channel = ? WHERE id = ?", (channel, contact_id))
+        return {"contact_id": contact_id, "student_token": student_token, "notify_channel": channel}
+
+    def transition(self, row, new_status: str, actor: str, note: str | None = None,
+                   adult_reply: str | None = None) -> None:
+        if not can_transition(row["status"], new_status, actor):
+            raise ContactError("transition_not_allowed", 409)
+        with self.db.connect() as c:
+            # Условие status = ? защищает от двойного нажатия / гонки.
+            cur = c.execute(
+                "UPDATE contacts SET status = ?, adult_reply = COALESCE(?, adult_reply), updated_at = ? "
+                "WHERE id = ? AND status = ?",
+                (new_status, adult_reply, now_iso(), row["id"], row["status"]))
+            if cur.rowcount == 0:
+                raise ContactError("transition_not_allowed", 409)
+            self._log(c, row["id"], new_status, actor, note)
+
+    def student_result(self, row, done: bool, liked: bool | None, feedback: str | None) -> None:
+        feedback = (feedback or "").strip() or None
+        if feedback and contains_personal_data(feedback):
+            raise ContactError("no_personal_data")
+        if row["status"] == "confirmed":
+            self.transition(row, "completed" if done else "not_completed", "student")
+        elif row["status"] not in ("completed", "not_completed", "repeat_invited"):
+            raise ContactError("transition_not_allowed", 409)
+        with self.db.connect() as c:
+            c.execute("UPDATE contacts SET student_feedback = COALESCE(?, student_feedback), "
+                      "student_liked = COALESCE(?, student_liked), updated_at = ? WHERE id = ?",
+                      (feedback, None if liked is None else int(liked), now_iso(), row["id"]))
+
+    def erase(self, row) -> None:
+        """Право школьника удалить свои данные. Статистика (статусы) остаётся обезличенной."""
+        with self.db.connect() as c:
+            c.execute("UPDATE contacts SET nickname = '—', student_feedback = NULL, adult_reply = NULL, "
+                      "status = CASE WHEN status IN ('requested','confirmed') THEN 'cancelled' ELSE status END, "
+                      "updated_at = ? WHERE id = ?", (now_iso(), row["id"]))
+            self._log(c, row["id"], "erased", "student")
+
+    def purge_old(self, days: int) -> int:
+        """Обезличить заявки старше N дней (минимизация хранения данных)."""
+        with self.db.connect() as c:
+            cur = c.execute(
+                "UPDATE contacts SET nickname = '—', student_feedback = NULL, adult_reply = NULL "
+                "WHERE nickname != '—' AND created_at < strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)",
+                (f"-{int(days)} days",))
+            return cur.rowcount
+
+    # ---------- метрика ----------
+    def metrics(self) -> dict:
+        """Главная метрика: контакты, подтверждённые второй стороной (взрослым или командой по доказательству).
+
+        real_* — только реальные пробы (is_test=false) и не демо-заявки команды.
+        """
+        with self.db.connect() as c:
+            rows = c.execute(
+                "SELECT c.*, EXISTS(SELECT 1 FROM contact_events e WHERE e.contact_id = c.id "
+                "AND e.status = 'confirmed') AS was_confirmed FROM contacts c").fetchall()
+
+        def summarize(rs):
+            confirmed = [r for r in rs if r["was_confirmed"]]
+            return {
+                "requests": len(rs),
+                "confirmed": len(confirmed),
+                "completed": sum(r["status"] in ("completed", "repeat_invited") for r in rs),
+                "repeat_invited": sum(r["status"] == "repeat_invited" for r in rs),
+                "declined": sum(r["status"] == "declined" for r in rs),
+                "unique_adults_confirmed": len({r["adult_id"] for r in confirmed}),
+                # Приблизительно: ник+класс. Аккаунтов нет намеренно.
+                "unique_students_confirmed": len({(r["nickname"], r["grade"]) for r in confirmed}),
+                "confirmation_rate": round(len(confirmed) / len(rs), 3) if rs else None,
+            }
+
+        real = [r for r in rows if not r["is_test_probe"] and not r["is_demo"]]
+        return {
+            "metric": "Подтверждённые второй стороной контакты школьника с местной возможностью",
+            "baseline": 0,
+            "target_72h": {"confirmed": 3, "unique_students_confirmed": 3, "unique_adults_confirmed": 2},
+            "real": summarize(real),
+            "all_including_test": summarize(rows),
+            "by_channel": {ch: sum(r["notify_channel"] == ch for r in rows) for ch in ("telegram", "manual")},
+        }
+
+    def admin_list(self) -> list[dict]:
+        with self.db.connect() as c:
+            rows = c.execute("SELECT * FROM contacts ORDER BY id DESC").fetchall()
+            events = c.execute("SELECT * FROM contact_events ORDER BY id").fetchall()
+        by_contact: dict[int, list] = {}
+        for e in events:
+            by_contact.setdefault(e["contact_id"], []).append(
+                {"status": e["status"], "actor": e["actor"], "note": e["note"], "at": e["at"]})
+        out = []
+        for r in rows:
+            out.append({
+                "id": r["id"], "probe_id": r["probe_id"], "adult_id": r["adult_id"],
+                "nickname": r["nickname"], "grade": r["grade"], "status": r["status"],
+                "notify_channel": r["notify_channel"], "is_test_probe": bool(r["is_test_probe"]),
+                "is_demo": bool(r["is_demo"]), "student_liked": r["student_liked"],
+                "student_feedback": r["student_feedback"], "adult_reply": r["adult_reply"],
+                "created_at": r["created_at"],
+                # Для ручной пересылки взрослому, если Telegram не сработал:
+                "adult_link": self.adult_link(r["adult_token"]),
+                "adult_message": self.adult_message(r) if self.catalog.get(r["probe_id"]) else None,
+                "events": by_contact.get(r["id"], []),
+            })
+        return out
