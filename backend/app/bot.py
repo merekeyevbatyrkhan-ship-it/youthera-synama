@@ -32,7 +32,14 @@ def handle_update(update: dict, catalog, notifier) -> str | None:
     msg = update.get("message") or {}
     text = (msg.get("text") or "").strip()
     chat_id = (msg.get("chat") or {}).get("id")
-    if not chat_id or not text.startswith("/start"):
+    if not chat_id:
+        return None
+    command = text.split(maxsplit=1)[0].split("@")[0] if text else ""
+    if command == "/id":  # команда узнаёт номер своего чата для TELEGRAM_TEAM_CHAT_ID
+        reply = f"chat_id: {chat_id}"
+        notifier.send(str(chat_id), reply)
+        return reply
+    if command != "/start":
         return None
     parts = text.split(maxsplit=1)
     adult = catalog.link_telegram(parts[1].strip(), str(chat_id)) if len(parts) > 1 else None

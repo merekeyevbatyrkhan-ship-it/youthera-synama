@@ -111,3 +111,8 @@ def test_telegram_link_via_webhook(client, sent):
     assert r.status_code == 200
     assert any(chat == "777" and ("Готово" in text or "Дайын" in text) for chat, text in sent)
     assert "✅ подключён" in client.get("/admin/adults").text
+
+    # Команда узнаёт номер группового чата командой /id@бот.
+    grp = {"update_id": 2, "message": {"text": "/id@synama_bot", "chat": {"id": -100123}}}
+    client.post("/api/telegram/webhook/hooksecret", json=grp, headers={"X-Telegram-Bot-Api-Secret-Token": "hooksecret"})
+    assert sent[-1] == ("-100123", "chat_id: -100123")
