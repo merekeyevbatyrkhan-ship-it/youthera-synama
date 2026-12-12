@@ -59,7 +59,9 @@ python -m venv .venv
 
 Для хостинга есть `Dockerfile`. На сервере нужно задать переменные `PUBLIC_BASE_URL` и `ADMIN_TOKEN`; подробности в [backend/README.md](backend/README.md).
 
-⚠️ **Живая ссылка:** появится после деплоя.
+**Живая ссылка:** https://synama-production.up.railway.app
+- анкета для взрослого-наставника: https://synama-production.up.railway.app/partner
+- хостинг: Railway (Docker, SQLite на постоянном диске)
 
 ## Архитектура и стек
 
