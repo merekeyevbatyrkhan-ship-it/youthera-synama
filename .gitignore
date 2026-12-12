@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.db
+.env
+# Контакты взрослых (Telegram chat_id) — персональные данные, в публичный репозиторий не кладём
+backend/data/adults.private.json
+*.db-wal
+*.db-shm
+.claude/
