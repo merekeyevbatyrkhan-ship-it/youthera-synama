@@ -24,6 +24,7 @@ TRANSITIONS: dict[str, dict[str, set[str]]] = {
 }
 ACTIVE = ("requested", "confirmed")  # занимают место у взрослого
 CONFIRMED_OR_LATER = ("confirmed", "completed", "not_completed", "repeat_invited")
+PASSPORT_STATUSES = ("completed", "repeat_invited")  # запись в паспорте проб
 
 # Защита персональных данных несовершеннолетних: не принимаем телефоны, почту, ссылки.
 _PHONE = re.compile(r"(\d[\s\-()]*){7,}")
@@ -84,6 +85,16 @@ class ContactService:
             raise ContactError("contact_not_found", 404)
         return row
 
+    def by_passport(self, code: str):
+        with self.db.connect() as c:
+            row = c.execute("SELECT * FROM contacts WHERE passport_code = ?", (code,)).fetchone()
+        if not row or row["status"] not in PASSPORT_STATUSES:
+            raise ContactError("passport_not_found", 404)
+        return row
+
+    def passport_url(self, code: str) -> str:
+        return f"{self.base_url}/v/{code}"
+
     def adult_link(self, adult_token: str) -> str:
         return f"{self.base_url}/a/{adult_token}"
 
@@ -107,6 +118,10 @@ class ContactService:
             "probe": localize(probe, lang, include_where=confirmed) if probe else None,
             "adult_reply": row["adult_reply"] if confirmed else None,
             "student_feedback": row["student_feedback"],
+            "adult_feedback": row["adult_feedback"] if confirmed else None,
+            "passport": ({"code": row["passport_code"], "url": self.passport_url(row["passport_code"]),
+                          "verified_by_adult": row["completed_by"] in ("adult", "admin")}
+                         if row["passport_code"] and row["status"] in PASSPORT_STATUSES else None),
             "safety": t(lang, "safety"),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -117,7 +132,8 @@ class ContactService:
         c.execute("INSERT INTO contact_events(contact_id, status, actor, note, at) VALUES (?,?,?,?,?)",
                   (contact_id, status, actor, note, now_iso()))
 
-    def create(self, probe_id: str, nickname: str, grade: int, lang: str, is_demo: bool = False) -> dict:
+    def create(self, probe_id: str, nickname: str, grade: int, lang: str, is_demo: bool = False,
+               source: str = "app") -> dict:
         probe = self.catalog.get(probe_id)
         if not probe or not probe.get("adult_confirmed"):
             raise ContactError("probe_not_found", 404)
@@ -135,10 +151,11 @@ class ContactService:
         with self.db.connect() as c:
             cur = c.execute(
                 "INSERT INTO contacts(probe_id, adult_id, nickname, grade, lang, status, student_token, "
-                "adult_token, notify_channel, is_test_probe, is_demo, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "adult_token, notify_channel, is_test_probe, is_demo, source, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (probe_id, probe["adult_id"], nickname, grade, lang, "requested", student_token,
-                 adult_token, "pending", int(probe["is_test"]), int(is_demo), ts, ts))
+                 adult_token, "pending", int(probe["is_test"]), int(is_demo), source if source in ("app", "qr") else "app",
+                 ts, ts))
             contact_id = cur.lastrowid
             self._log(c, contact_id, "requested", "student")
         row = self.by_student_token(student_token)
@@ -154,15 +171,22 @@ class ContactService:
         return {"contact_id": contact_id, "student_token": student_token, "notify_channel": channel}
 
     def transition(self, row, new_status: str, actor: str, note: str | None = None,
-                   adult_reply: str | None = None) -> None:
+                   adult_reply: str | None = None, adult_feedback: str | None = None) -> None:
         if not can_transition(row["status"], new_status, actor):
             raise ContactError("transition_not_allowed", 409)
+        if adult_feedback and contains_personal_data(adult_feedback):
+            adult_feedback = None  # отзыв наставника виден в паспорте — без телефонов и ссылок
+        # Паспорт проб: запись появляется, когда проба прошла после подтверждения взрослым.
+        passport = secrets.token_urlsafe(8) if new_status == "completed" else None
         with self.db.connect() as c:
             # Условие status = ? защищает от двойного нажатия / гонки.
             cur = c.execute(
-                "UPDATE contacts SET status = ?, adult_reply = COALESCE(?, adult_reply), updated_at = ? "
+                "UPDATE contacts SET status = ?, adult_reply = COALESCE(?, adult_reply), "
+                "adult_feedback = COALESCE(?, adult_feedback), passport_code = COALESCE(passport_code, ?), "
+                "completed_by = CASE WHEN ? = 'completed' THEN ? ELSE completed_by END, updated_at = ? "
                 "WHERE id = ? AND status = ?",
-                (new_status, adult_reply, now_iso(), row["id"], row["status"]))
+                (new_status, adult_reply, adult_feedback, passport, new_status, actor, now_iso(),
+                 row["id"], row["status"]))
             if cur.rowcount == 0:
                 raise ContactError("transition_not_allowed", 409)
             self._log(c, row["id"], new_status, actor, note)
@@ -184,6 +208,7 @@ class ContactService:
         """Право школьника удалить свои данные. Статистика (статусы) остаётся обезличенной."""
         with self.db.connect() as c:
             c.execute("UPDATE contacts SET nickname = '—', student_feedback = NULL, adult_reply = NULL, "
+                      "passport_code = NULL, adult_feedback = NULL, "
                       "status = CASE WHEN status IN ('requested','confirmed') THEN 'cancelled' ELSE status END, "
                       "updated_at = ? WHERE id = ?", (now_iso(), row["id"]))
             self._log(c, row["id"], "erased", "student")
@@ -230,6 +255,9 @@ class ContactService:
             "real": summarize(real),
             "all_including_test": summarize(rows),
             "by_channel": {ch: sum(r["notify_channel"] == ch for r in rows) for ch in ("telegram", "manual")},
+            "by_source": {src: sum(r["source"] == src for r in rows) for src in ("app", "qr")},
+            "passports": {"issued": sum(bool(r["passport_code"]) for r in rows),
+                          "real": sum(bool(r["passport_code"]) for r in real)},
         }
 
     def admin_list(self) -> list[dict]:
@@ -246,6 +274,8 @@ class ContactService:
                 "id": r["id"], "probe_id": r["probe_id"], "adult_id": r["adult_id"],
                 "nickname": r["nickname"], "grade": r["grade"], "status": r["status"],
                 "notify_channel": r["notify_channel"], "is_test_probe": bool(r["is_test_probe"]),
+                "source": r["source"], "passport_url": self.passport_url(r["passport_code"]) if r["passport_code"] else None,
+                "adult_feedback": r["adult_feedback"],
                 "is_demo": bool(r["is_demo"]), "student_liked": r["student_liked"],
                 "student_feedback": r["student_feedback"], "adult_reply": r["adult_reply"],
                 "created_at": r["created_at"],

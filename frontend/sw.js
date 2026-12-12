@@ -1,7 +1,7 @@
 /* Service worker: оболочка приложения работает без интернета,
  * последние ответы API (пробы, статус заявки) доступны офлайн.
  * При изменении файлов фронтенда увеличьте VERSION. */
-var VERSION = "synama-v3";
+var VERSION = "synama-v4";
 var SHELL = ["./", "index.html", "app.js", "styles.css", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", function (e) {
@@ -20,7 +20,8 @@ self.addEventListener("fetch", function (e) {
   if (req.method !== "GET" || url.origin !== location.origin) return;
   // Страницы взрослых, анкета партнёра и админка — только из сети (не кэшируем приватные данные).
   var p = url.pathname;
-  if (p.indexOf("/a/") === 0 || p.indexOf("/admin") === 0 || p.indexOf("/api/admin") === 0 || p.indexOf("/partner") === 0) return;
+  if (p.indexOf("/a/") === 0 || p.indexOf("/admin") === 0 || p.indexOf("/api/admin") === 0 || p.indexOf("/partner") === 0 ||
+      p.indexOf("/v/") === 0 || p.indexOf("/poster") === 0 || p.indexOf("/docs") === 0) return;
 
   if (url.pathname.indexOf("/api/") === 0) {
     // Сначала сеть (свежий статус), при обрыве — последняя сохранённая версия.

@@ -87,14 +87,21 @@ class Catalog:
     # ---------- взрослые ----------
     def create_adult(self, name: str, lang: str = "ru", contact_note: str | None = None,
                      is_test: bool = False, consent: bool = False, adult_id: str | None = None,
-                     chat_id: str | None = None) -> str:
+                     chat_id: str | None = None, referred_by: str | None = None) -> str:
         adult_id = adult_id or new_id("adult")
         with self.db.connect() as c:
             c.execute("INSERT INTO adults(id, name, lang, contact_note, telegram_chat_id, link_code, consent_at, "
-                      "is_test, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                      "is_test, ref_code, referred_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                       (adult_id, name.strip(), norm_lang(lang), contact_note, chat_id, secrets.token_urlsafe(9),
-                       now_iso() if consent else None, int(is_test), now_iso()))
+                       now_iso() if consent else None, int(is_test), secrets.token_urlsafe(6), referred_by, now_iso()))
         return adult_id
+
+    def adult_by_ref(self, ref_code: str):
+        """Эстафета: взрослый, который пригласил коллегу своей ссылкой /partner?ref=..."""
+        if not ref_code:
+            return None
+        with self.db.connect() as c:
+            return c.execute("SELECT * FROM adults WHERE ref_code = ?", (ref_code,)).fetchone()
 
     def get_adult(self, adult_id: str):
         with self.db.connect() as c:
@@ -107,7 +114,9 @@ class Catalog:
     def list_adults(self):
         with self.db.connect() as c:
             return c.execute(
-                "SELECT a.*, (SELECT COUNT(*) FROM probes p WHERE p.adult_id = a.id) AS probes "
+                "SELECT a.*, (SELECT COUNT(*) FROM probes p WHERE p.adult_id = a.id) AS probes, "
+                "(SELECT name FROM adults r WHERE r.id = a.referred_by) AS referred_by_name, "
+                "(SELECT COUNT(*) FROM adults i WHERE i.referred_by = a.id) AS invited "
                 "FROM adults a ORDER BY a.is_test, a.created_at DESC").fetchall()
 
     def update_adult(self, adult_id: str, name: str, lang: str, contact_note: str | None,

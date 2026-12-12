@@ -5,6 +5,7 @@
 отмечает «проба прошла» и может пригласить школьника снова.
 """
 from html import escape
+from urllib.parse import quote
 
 from .probes import localize
 
@@ -28,6 +29,13 @@ T = {
         "feedback": "Отзыв школьника",
         "test_note": "Это тестовая проба для демонстрации продукта.",
         "lang_switch": "Қазақша",
+        "fb_label": "Что получилось у школьника? (необязательно — появится в его «Паспорте проб»)",
+        "fb_ph": "Например: сам собрал букет и посчитал цену",
+        "passport": "Запись в «Паспорте проб» школьника",
+        "relay_title": "Эстафета наставников",
+        "relay_text": "Позовите коллегу из другой профессии — пусть тоже проведёт пробу. Отправьте ему эту ссылку:",
+        "relay_msg": "Я провёл(а) пробу профессии для школьника через «Сынама». Попробуйте и вы — это 1–2 часа:",
+        "poster": "Плакат с QR-кодом для вашей организации (A4, печать)",
         "statuses": {
             "requested": "Ждёт вашего ответа", "confirmed": "Вы подтвердили",
             "declined": "Вы отказались", "cancelled": "Школьник отменил запрос",
@@ -54,6 +62,13 @@ T = {
         "feedback": "Оқушының пікірі",
         "test_note": "Бұл өнімді көрсетуге арналған сынақ сынамасы.",
         "lang_switch": "Русский",
+        "fb_label": "Оқушыда не шықты? (міндетті емес — оның «Сынамалар паспортында» көрінеді)",
+        "fb_ph": "Мысалы: гүл шоғын өзі жинап, бағасын есептеді",
+        "passport": "Оқушының «Сынамалар паспортындағы» жазба",
+        "relay_title": "Тәлімгерлер эстафетасы",
+        "relay_text": "Басқа мамандықтағы әріптесіңізді шақырыңыз — ол да сынама өткізсін. Оған осы сілтемені жіберіңіз:",
+        "relay_msg": "Мен «Сынама» арқылы оқушыға мамандық сынамасын өткіздім. Сіз де байқап көріңіз — 1–2 сағат:",
+        "poster": "Ұйымыңызға арналған QR-кодты плакат (A4, басып шығару)",
         "statuses": {
             "requested": "Жауабыңызды күтеді", "confirmed": "Сіз растадыңыз",
             "declined": "Сіз бас тарттыңыз", "cancelled": "Оқушы сұранысты болдырмады",
@@ -78,10 +93,13 @@ textarea{width:100%;box-sizing:border-box;min-height:70px;font:inherit;padding:1
 button{font:inherit;font-size:16px;border:0;border-radius:12px;padding:14px;width:100%;margin-top:10px;cursor:pointer}
 .primary{background:#1f6f5c;color:#fff}.secondary{background:#e9e6df;color:#1d1d1b}
 a.lang{float:right;font-size:14px;color:#1f6f5c}
+.share a{display:inline-block;margin:8px 8px 0 0;background:#1f6f5c;color:#fff;border-radius:10px;padding:10px 14px;text-decoration:none}
+input.copy{width:100%;box-sizing:border-box;font:inherit;padding:10px;border:1px solid #ccc;border-radius:10px}
+a.plain{color:#1f6f5c}
 """
 
 
-def render(row, probe: dict, lang: str, message: str | None = None) -> str:
+def render(row, probe: dict, lang: str, message: str | None = None, links: dict | None = None) -> str:
     lang = lang if lang in T else "ru"
     tx = T[lang]
     card = localize(probe, lang)
@@ -97,7 +115,9 @@ def render(row, probe: dict, lang: str, message: str | None = None) -> str:
                    f'<textarea id="reply" name="reply" maxlength="300" placeholder="{escape(tx["reply_ph"])}"></textarea>'
                    + btn("confirm", tx["confirm"]) + btn("decline", tx["decline"], "secondary"))
     elif status == "confirmed":
-        actions = btn("completed", tx["completed"]) + btn("not_completed", tx["not_completed"], "secondary")
+        actions = (f'<label for="adult_feedback">{escape(tx["fb_label"])}</label>'
+                   f'<textarea id="adult_feedback" name="adult_feedback" maxlength="200" placeholder="{escape(tx["fb_ph"])}"></textarea>'
+                   + btn("completed", tx["completed"]) + btn("not_completed", tx["not_completed"], "secondary"))
     elif status == "completed":
         actions = btn("repeat", tx["repeat"])
 
@@ -107,6 +127,18 @@ def render(row, probe: dict, lang: str, message: str | None = None) -> str:
                 if row["student_feedback"] else "")
     flash = f'<p class="ok">{escape(message)}</p>' if message else ""
     test_note = f'<p class="note">{escape(tx["test_note"])}</p>' if probe["is_test"] else ""
+    links = links or {}
+    extra = ""
+    if links.get("passport") and status in ("completed", "repeat_invited"):
+        extra += f'<p class="card"><a class="plain" href="{escape(links["passport"])}">✓ {escape(tx["passport"])}</a></p>'
+    if links.get("relay") and status in ("completed", "repeat_invited"):
+        text = quote(tx["relay_msg"] + " " + links["relay"])
+        extra += (f'<div class="card"><b>{escape(tx["relay_title"])}</b><p>{escape(tx["relay_text"])}</p>'
+                  f'<input class="copy" readonly value="{escape(links["relay"])}">'
+                  f'<div class="share"><a href="https://wa.me/?text={text}">WhatsApp</a>'
+                  f'<a href="https://t.me/share/url?url={quote(links["relay"])}&text={quote(tx["relay_msg"])}">Telegram</a></div></div>')
+    if links.get("poster") and status in ("confirmed", "completed", "repeat_invited"):
+        extra += f'<p class="card"><a class="plain" href="{escape(links["poster"])}">🖨 {escape(tx["poster"])}</a></p>'
 
     return f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
@@ -119,7 +151,7 @@ def render(row, probe: dict, lang: str, message: str | None = None) -> str:
 <dd style="color:#555;font-size:14px">{escape(card["what_to_do"])}</dd>
 <dt>{escape(tx["duration"])}</dt><dd>{escape(card["duration_label"])} · {escape(card["format_label"])}</dd>
 <dt>{escape(tx["status"])}</dt><dd><span class="badge{' good' if status in ('confirmed', 'completed', 'repeat_invited') else ''}">{escape(tx["statuses"].get(status, status))}</span></dd>
-</dl></div>{feedback}{form}</main></body></html>"""
+</dl></div>{feedback}{form}{extra}</main></body></html>"""
 
 
 def done_message(lang: str) -> str:

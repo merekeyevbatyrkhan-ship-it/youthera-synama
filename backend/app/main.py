@@ -25,7 +25,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import admin, adult_page, bot, partner
+from . import admin, adult_page, bot, partner, public_pages
 from .config import Settings
 from .contacts import ContactError, ContactService
 from .db import Database
@@ -45,6 +45,7 @@ class ContactIn(BaseModel):
     grade: int = Field(ge=7, le=12)
     lang: Lang = "ru"
     demo: bool = False  # заявки команды во время тестов: не идут в реальную метрику
+    source: Literal["app", "qr"] = "app"  # qr — пришёл по QR-плакату организации
 
 
 class ResultIn(BaseModel):
@@ -147,7 +148,7 @@ def create_app(settings: Settings | None = None, sender=send_telegram) -> FastAP
         ip = request.client.host if request.client else "unknown"
         if not limiter.allow(ip):
             raise ContactError("too_many_requests", 429)
-        created = service.create(body.probe_id, body.nickname, body.grade, body.lang, is_demo=body.demo)
+        created = service.create(body.probe_id, body.nickname, body.grade, body.lang, is_demo=body.demo, source=body.source)
         row = service.by_student_token(created["student_token"])
         return {"student_token": created["student_token"], "notify_channel": created["notify_channel"],
                 **service.student_view(row, body.lang)}
@@ -184,13 +185,20 @@ def create_app(settings: Settings | None = None, sender=send_telegram) -> FastAP
         row = service.by_adult_token(adult_token)
         probe = catalog.get(row["probe_id"])
         lang = lang or probe["adult_lang"]
-        return adult_page.render(row, probe, lang, message=adult_page.done_message(lang) if ok else None)
+        adult = catalog.get_adult(row["adult_id"])
+        links = {
+            "relay": f"{settings.public_base_url}/partner?ref={adult['ref_code']}" if adult and adult["ref_code"] else None,
+            "poster": f"{settings.public_base_url}/poster/{probe['id']}" if probe["status"] == "active" else None,
+            "passport": service.passport_url(row["passport_code"]) if row["passport_code"] else None,
+        }
+        return adult_page.render(row, probe, lang, message=adult_page.done_message(lang) if ok else None, links=links)
 
     @app.post("/a/{adult_token}")
     async def adult_post(adult_token: str, request: Request, lang: str | None = None):
         form = parse_qs((await request.body()).decode("utf-8", "replace"))
         action = (form.get("action") or [""])[0]
         reply = (form.get("reply") or [""])[0].strip()[:300] or None
+        feedback = (form.get("adult_feedback") or [""])[0].strip()[:200] or None
         row = service.by_adult_token(adult_token)
         probe = catalog.get(row["probe_id"])
         lang = lang or probe["adult_lang"]
@@ -199,7 +207,8 @@ def create_app(settings: Settings | None = None, sender=send_telegram) -> FastAP
         if action not in mapping:
             raise ContactError("unknown_action")
         service.transition(row, mapping[action], "adult",
-                           adult_reply=reply if action == "confirm" else None)
+                           adult_reply=reply if action == "confirm" else None,
+                           adult_feedback=feedback if action == "completed" else None)
         # Post/Redirect/Get: обновление страницы не отправит форму повторно.
         lang = lang if lang in ("ru", "kk") else "ru"
         return RedirectResponse(f"/a/{adult_token}?lang={lang}&ok=1", status_code=303)
@@ -243,6 +252,7 @@ def create_app(settings: Settings | None = None, sender=send_telegram) -> FastAP
 
     # ---------- HTML: анкета партнёра и админка ----------
     partner.register(app, catalog, notifier, settings, form_limiter)
+    public_pages.register(app, catalog, service, settings)
     admin.register(app, catalog, service, notifier, settings, form_limiter)
 
     # Фронтенд (PWA) раздаём с того же сервера, если папка есть.

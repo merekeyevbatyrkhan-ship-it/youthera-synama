@@ -42,6 +42,7 @@ T = {
         "tg": "Чтобы запросы школьников приходили вам в Telegram, откройте бота:",
         "tg_btn": "Подключить Telegram",
         "no_tg": "Пока запросы будет пересылать вам команда.",
+        "relay": "Вас пригласил коллега, который уже провёл пробу для школьника. Спасибо, что продолжаете эстафету!",
     },
     "kk": {
         "title": "«Сынама» тәлімгері болу",
@@ -73,11 +74,12 @@ T = {
         "tg": "Оқушылардың сұраныстары Telegram-ға келуі үшін ботты ашыңыз:",
         "tg_btn": "Telegram қосу",
         "no_tg": "Әзірге сұраныстарды сізге команда жібереді.",
+        "relay": "Сізді оқушыға сынама өткізген әріптесіңіз шақырды. Эстафетаны жалғастырғаныңызға рахмет!",
     },
 }
 
 
-def render_form(lang: str, values: dict | None = None, error: str | None = None) -> str:
+def render_form(lang: str, values: dict | None = None, error: str | None = None, ref: str = "", relay: bool = False) -> str:
     tx, v, ch = T[lang], values or {}, choice_lists(lang)
     other = "kk" if lang == "ru" else "ru"
     extra = v.get("interests_extra", [])
@@ -85,10 +87,11 @@ def render_form(lang: str, values: dict | None = None, error: str | None = None)
     extras = "".join(f'<label class="check"><input type="checkbox" name="interests_extra" value="{i}"'
                      f'{" checked" if i in extra else ""}> {esc(lbl)}</label>' for i, lbl in ch["interests"])
     body = f"""
-<div class="top"><b>Сынама · {"Орал" if lang == "kk" else "Уральск"}</b><a href="?lang={other}">{esc(tx["switch"])}</a></div>
-<h1>{esc(tx["title"])}</h1><p class="muted">{esc(tx["intro"])}</p>
+<div class="top"><b>Сынама · {"Орал" if lang == "kk" else "Уральск"}</b><a href="?lang={other}{"&ref=" + esc(ref) if ref else ""}">{esc(tx["switch"])}</a></div>
+<h1>{esc(tx["title"])}</h1>{f'<p class="ok">{esc(tx["relay"])}</p>' if relay else ''}<p class="muted">{esc(tx["intro"])}</p>
 {f'<p class="err">{esc(error)}</p>' if error else ''}
 <form method="post" action="/partner?lang={lang}">
+<input type="hidden" name="ref" value="{esc(ref)}">
 <input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
 <fieldset><legend>{esc(tx["about_you"])}</legend>
 {field("name", tx["name"], v.get("name"), tx["name_hint"], required=True, maxlength=60)}
@@ -122,8 +125,9 @@ def register(app, catalog, notifier, settings, limiter):
         return v if v in T else "ru"
 
     @app.get("/partner", response_class=HTMLResponse)
-    def partner_form(lang: str = "ru"):
-        return render_form(lang_of(lang))
+    def partner_form(lang: str = "ru", ref: str = ""):
+        ref = ref[:20]
+        return render_form(lang_of(lang), ref=ref, relay=bool(catalog.adult_by_ref(ref)))
 
     @app.post("/partner", response_class=HTMLResponse)
     async def partner_submit(request: Request, lang: str = "ru"):
@@ -131,26 +135,33 @@ def register(app, catalog, notifier, settings, limiter):
         tx = T[lang]
         f = Form(await request.body())
         values = f.as_dict()
+        ref = f.get("ref", maxlen=20)
+        inviter = catalog.adult_by_ref(ref)
+
+        def form_again(err: str, code: int):
+            return HTMLResponse(render_form(lang, values, err, ref=ref, relay=bool(inviter)), status_code=code)
         if f.get("website"):  # ловушка для ботов: людям поле не видно
             return HTMLResponse(page(tx["title"], f'<p class="ok">{esc(tx["thanks"])}</p>', lang))
         ip = request.client.host if request.client else "unknown"
         if not limiter.allow("partner:" + ip):
-            return HTMLResponse(render_form(lang, values, tx["too_many"]), status_code=429)
+            return form_again(tx["too_many"], 429)
         if not f.flag("consent"):
-            return HTMLResponse(render_form(lang, values, tx["need_consent"]), status_code=400)
+            return form_again(tx["need_consent"], 400)
         name, contact = f.get("name", maxlen=60), f.get("contact", maxlen=100)
         probe = probe_from_form(f, langs=(lang,))
         texts = " ".join((probe.get(lang) or {}).values())
         if contains_personal_data(texts):
-            return HTMLResponse(render_form(lang, values, tx["no_pd"]), status_code=400)
+            return form_again(tx["no_pd"], 400)
         if len(name) < 2 or len(contact) < 3:
-            return HTMLResponse(render_form(lang, values, tx["check"]), status_code=400)
-        adult_id = catalog.create_adult(name, lang, contact_note=contact, consent=True)
+            return form_again(tx["check"], 400)
+        adult_id = catalog.create_adult(name, lang, contact_note=contact, consent=True,
+                                        referred_by=inviter["id"] if inviter else None)
         try:
             probe_id = catalog.save_probe(probe, adult_id, "pending", is_test=False, source="partner")
         except ProbeDataError:
-            return HTMLResponse(render_form(lang, values, tx["check"]), status_code=400)
-        notifier.notify_team(f"Новая анкета партнёра: «{(probe.get(lang) or {}).get('title')}» от {name}. "
+            return form_again(tx["check"], 400)
+        relay_note = f" (эстафета от {inviter['name']})" if inviter else ""
+        notifier.notify_team(f"Новая анкета партнёра{relay_note}: «{(probe.get(lang) or {}).get('title')}» от {name}. "
                              f"Проверьте в админке: {settings.public_base_url}/admin/probes/{probe_id}")
         adult = catalog.get_adult(adult_id)
         if settings.telegram_bot_username:

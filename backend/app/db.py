@@ -5,6 +5,7 @@ probes          — пробы: тексты ru/kk в JSON + статус мод
 contacts        — заявки школьников к взрослым
 contact_events  — журнал каждого перехода статуса (основа метрики)
 """
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -19,6 +20,8 @@ CREATE TABLE IF NOT EXISTS adults (
     link_code        TEXT NOT NULL UNIQUE,
     consent_at       TEXT,
     is_test          INTEGER NOT NULL DEFAULT 0,
+    ref_code         TEXT,
+    referred_by      TEXT,
     created_at       TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS probes (
@@ -47,6 +50,10 @@ CREATE TABLE IF NOT EXISTS contacts (
     notify_channel   TEXT    NOT NULL,
     is_test_probe    INTEGER NOT NULL,
     is_demo          INTEGER NOT NULL DEFAULT 0,
+    passport_code    TEXT,
+    adult_feedback   TEXT,
+    completed_by     TEXT,
+    source           TEXT    NOT NULL DEFAULT 'app',
     created_at       TEXT    NOT NULL,
     updated_at       TEXT    NOT NULL
 );
@@ -63,6 +70,29 @@ CREATE INDEX IF NOT EXISTS idx_contacts_probe ON contacts(probe_id, status);
 CREATE INDEX IF NOT EXISTS idx_events_contact ON contact_events(contact_id);
 """
 
+# Колонки, добавленные после первого запуска: на живой базе добавляем их через ALTER TABLE.
+MIGRATIONS = {
+    "adults": {"ref_code": "TEXT", "referred_by": "TEXT"},
+    "contacts": {"passport_code": "TEXT", "adult_feedback": "TEXT", "completed_by": "TEXT",
+                 "source": "TEXT NOT NULL DEFAULT 'app'"},
+}
+INDEXES = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_adults_ref ON adults(ref_code);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_contacts_passport ON contacts(passport_code);
+"""
+
+
+def migrate(conn) -> None:
+    for table, cols in MIGRATIONS.items():
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col, ddl in cols.items():
+            if col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    # У взрослых, созданных до эстафеты, появляется свой код приглашения.
+    for (adult_id,) in conn.execute("SELECT id FROM adults WHERE ref_code IS NULL").fetchall():
+        conn.execute("UPDATE adults SET ref_code = ? WHERE id = ?", (secrets.token_urlsafe(6), adult_id))
+    conn.executescript(INDEXES)
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -74,6 +104,7 @@ class Database:
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")  # чтение не блокирует запись
             conn.executescript(SCHEMA)
+            migrate(conn)
 
     @contextmanager
     def connect(self):

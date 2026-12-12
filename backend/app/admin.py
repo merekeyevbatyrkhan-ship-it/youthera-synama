@@ -91,6 +91,7 @@ def register(app, catalog, service, notifier, settings, limiter):
         probes = catalog.list_all()
         pending = [p for p in probes if p["status"] == "pending"]
         active_real = sum(p["status"] == "active" and not p["is_test"] for p in probes)
+        relay_adults = sum(bool(a["referred_by"]) for a in catalog.list_adults())
         tg = ("✅ бот настроен" + (f" (@{esc(settings.telegram_bot_username)})" if settings.telegram_bot_username else "")
               if settings.telegram_bot_token else "⚠️ TELEGRAM_BOT_TOKEN не задан — запросы взрослым пересылаются вручную")
         webhook_btn = ('<form method="post" action="/admin/telegram/webhook" class="inline">'
@@ -108,6 +109,12 @@ def register(app, catalog, service, notifier, settings, limiter):
 <div class="stat"><b>{real["requests"]}</b>запросов к реальным пробам</div>
 <div class="stat"><b>{real["completed"]}</b>проб пройдено</div>
 <div class="stat"><b>{real["repeat_invited"]}</b>пригласили снова</div>
+</div>
+<h2>Что отличает «Сынаму»</h2>
+<div class="stats">
+<div class="stat"><b>{m["passports"]["real"]}</b>записей в «Паспорте проб» (реальные; всего {m["passports"]["issued"]})</div>
+<div class="stat"><b>{m["by_source"]["qr"]}</b>заявок по QR-плакатам</div>
+<div class="stat"><b>{relay_adults}</b>взрослых пришли по эстафете</div>
 </div>
 <p class="small muted">Вместе с тестовыми: запросов {everything["requests"]}, подтверждено {everything["confirmed"]}.
 Каналы: Telegram {m["by_channel"]["telegram"]}, вручную {m["by_channel"]["manual"]}. <a href="/api/admin/contacts.csv">Скачать журнал CSV</a></p>
@@ -137,9 +144,11 @@ def register(app, catalog, service, notifier, settings, limiter):
             title = (p.get("ru") or p.get("kk") or {}).get("title", "")
             a = adults.get(p["adult_id"])
             actions = "".join(
-                f'<form method="post" action="/admin/probes/{esc(p["id"])}/action"><input type="hidden" name="action" value="{act}">'
-                f'<button class="btn s {cls}">{lbl}</button></form>'
+                (f'<a class="btn s {cls}" href="/poster/{esc(p["id"])}" target="_blank">{lbl}</a>' if act == "poster" else
+                 f'<form method="post" action="/admin/probes/{esc(p["id"])}/action"><input type="hidden" name="action" value="{act}">'
+                 f'<button class="btn s {cls}">{lbl}</button></form>')
                 for act, lbl, cls, show in [
+                    ("poster", "Плакат QR", "sec", p["status"] == "active"),
                     ("activate", "Включить", "", p["status"] != "active"),
                     ("hide", "Скрыть", "sec", p["status"] != "hidden"),
                     ("real", "Отметить реальной", "sec", p["is_test"]),
@@ -245,7 +254,8 @@ def register(app, catalog, service, notifier, settings, limiter):
 <input type="text" name="telegram_chat_id" value="{esc(a["telegram_chat_id"])}" placeholder="Telegram chat_id" maxlength="30"></div>
 <label class="check"><input type="checkbox" name="consent" value="1"{" checked" if a["consent_at"] else ""}> Согласие получено {esc((a["consent_at"] or "")[:10])}</label>
 <button class="btn s">Сохранить</button></form></td>
-<td>{"тест" if a["is_test"] else "реальный"}<br>проб: {a["probes"]}</td><td>{"✅ подключён" if a["telegram_chat_id"] else "—"}<br>{link_html}</td></tr>"""
+<td>{"тест" if a["is_test"] else "реальный"}<br>проб: {a["probes"]}<br>
+{f'эстафета от: {esc(a["referred_by_name"])}<br>' if a["referred_by_name"] else ''}пригласил коллег: {a["invited"]}</td><td>{"✅ подключён" if a["telegram_chat_id"] else "—"}<br>{link_html}</td></tr>"""
         body = f"""{nav()}<h1>Взрослые</h1>
 <p class="small muted">Данные взрослых видит только команда. Ссылку для Telegram отправьте взрослому: после нажатия «Start» запросы будут приходить ему автоматически.</p>
 <form method="post" action="/admin/adults/save" class="card"><h2 style="margin-top:0">Добавить взрослого</h2>
@@ -287,7 +297,8 @@ def register(app, catalog, service, notifier, settings, limiter):
             rows += f"""<tr><td>#{c["id"]}<br>{esc(c["created_at"][:16].replace("T", " "))}</td>
 <td>{esc(c["nickname"])}, {c["grade"]} кл.{" · демо" if c["is_demo"] else ""}</td>
 <td>{esc(c["probe_id"])}<br><span class="tag {"test" if c["is_test_probe"] else "real"}">{"тест" if c["is_test_probe"] else "реальная"}</span></td>
-<td><span class="tag {esc(c["status"])}">{esc(c["status"])}</span><br><span class="small">{esc(c["notify_channel"])}</span>{manual}</td>
+<td><span class="tag {esc(c["status"])}">{esc(c["status"])}</span><br><span class="small">{esc(c["notify_channel"])}{" · QR" if c["source"] == "qr" else ""}</span>{manual}
+{f'<br><a class="small" href="{esc(c["passport_url"])}">паспорт ✓</a>' if c["passport_url"] else ''}</td>
 <td class="small">{events}</td>
 <td><form method="post" action="/admin/contacts/{c["id"]}/status">
 <select name="status">{options([("confirmed", "подтвердил"), ("declined", "отказал"), ("completed", "проба прошла"), ("not_completed", "не состоялась"), ("repeat_invited", "пригласил снова")], "confirmed")}</select>

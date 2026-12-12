@@ -3,7 +3,7 @@
  * Экраны (адрес после #):
  *   #/              — выбор интереса, класса и времени (первая польза без регистрации)
  *   #/results       — 3 подобранные пробы с объяснением «почему»
- *   #/request/:id   — запрос взрослому: только ник и класс
+ *   #/request/:id   — запрос взрослому: только ник и класс (…/qr — пришёл по QR-плакату)
  *   #/card/:token   — статус, что делать, ответ взрослого, «получилось?»
  *   #/mine          — мои пробы (хранятся только на этом телефоне)
  */
@@ -45,6 +45,13 @@ var I18N = {
     nav_home: "Подбор", nav_mine: "Мои пробы",
     mine_title: "Мои пробы",
     mine_empty: "Здесь появятся пробы, на которые ты отправишь запрос.",
+    passport_title: "Паспорт проб",
+    passport_note: "Каждая пройденная проба, подтверждённая наставником, — запись с QR-кодом. Покажи её в школе, колледже или родителям.",
+    passport_open: "Открыть запись с QR",
+    passport_by_adult: "Подтвердил наставник",
+    passport_by_student: "Встречу подтвердил наставник",
+    adult_feedback: "Отзыв наставника",
+    from_qr: "Ты открыл пробу по QR-плакату организации.",
     mine_note: "Список хранится только на этом телефоне.",
     refresh: "Обновить статус",
     offline: "Нет интернета — показана сохранённая версия.",
@@ -110,6 +117,13 @@ var I18N = {
     nav_home: "Іріктеу", nav_mine: "Сынамаларым",
     mine_title: "Менің сынамаларым",
     mine_empty: "Сұраныс жіберген сынамаларың осында көрінеді.",
+    passport_title: "Сынамалар паспорты",
+    passport_note: "Тәлімгер растаған әр өткен сынама — QR-коды бар жазба. Оны мектепте, колледжде немесе ата-анаңа көрсет.",
+    passport_open: "QR-коды бар жазбаны ашу",
+    passport_by_adult: "Тәлімгер растады",
+    passport_by_student: "Кездесуді тәлімгер растады",
+    adult_feedback: "Тәлімгердің пікірі",
+    from_qr: "Сен сынаманы ұйымның QR-плакаты арқылы аштың.",
     mine_note: "Тізім тек осы телефонда сақталады.",
     refresh: "Мәртебені жаңарту",
     offline: "Интернет жоқ — сақталған нұсқа көрсетілді.",
@@ -301,6 +315,7 @@ function viewRequest(id) {
   }
   setView(
     '<h1 class="section-title">' + esc(tr("request_title")) + '</h1><p class="muted">' + esc(tr("request_sub")) + "</p>" +
+    (ui.source === "qr" ? '<p class="note">' + esc(tr("from_qr")) + "</p>" : "") +
     probeCard(p, { noButton: true }) +
     '<form id="request" class="panel" data-id="' + esc(id) + '" novalidate>' +
     '<label class="field" for="nick">' + esc(tr("nick")) + '<span class="hint">' + esc(tr("nick_hint")) + "</span></label>" +
@@ -319,14 +334,14 @@ function sendRequest(form) {
   if (!store.grade) { err.textContent = tr("need_grade"); return; }
   var btn = form.querySelector("button[type=submit]");
   btn.disabled = true; btn.textContent = tr("sending");
-  api("/api/contacts", { method: "POST", body: { probe_id: id, nickname: nick, grade: store.grade, lang: store.lang } })
+  api("/api/contacts", { method: "POST", body: { probe_id: id, nickname: nick, grade: store.grade, lang: store.lang, source: ui.source === "qr" ? "qr" : "app" } })
     .then(function (d) {
       store.nick = nick;
       store.contacts.unshift({ token: d.student_token, probeId: id, title: d.probe.title, created: Date.now() });
       store.cache[d.student_token] = d;
       if (store.tried.indexOf(id) < 0) store.tried.push(id);
       save();
-      ui.flash = tr("sent");
+      ui.flash = tr("sent"); ui.source = null;
       location.hash = "#/card/" + d.student_token;
     }, function (e) {
       err.textContent = errText(e.code); btn.disabled = false; btn.textContent = tr("send");
@@ -376,6 +391,7 @@ function renderCard(token, d, keepScroll, keepFlash) {
   html += '<dl class="info">' + infoRow(tr("what"), p.what_to_do) + infoRow(tr("success"), p.success) +
     infoRow(tr("question"), p.question) + infoRow(tr("where"), p.where) +
     infoRow(tr("who"), p.adult_role ? p.adult_role + " · " + p.org + " · " + p.duration_label : "") + "</dl>";
+  if (d.passport) html += passportBlock(d);
   html += '<p class="note">' + esc(d.safety) + "</p>";
 
   var next = ui.next[token];
@@ -437,9 +453,26 @@ function cardAction(act, token) {
   }
 }
 
+// Запись «Паспорта проб»: проба прошла, встречу подтвердил наставник, есть QR для проверки.
+function passportBlock(d) {
+  var p = d.passport;
+  return '<div class="passport"><b>✓ ' + esc(tr("passport_title")) + "</b>" +
+    '<span class="muted">' + esc(p.verified_by_adult ? tr("passport_by_adult") : tr("passport_by_student")) + "</span>" +
+    (d.adult_feedback ? "<p><i>" + esc(tr("adult_feedback")) + ":</i> «" + esc(d.adult_feedback) + "»</p>" : "") +
+    '<a class="btn" href="' + esc(p.url) + '">' + esc(tr("passport_open")) + "</a></div>";
+}
+
 // #/mine
 function viewMine() {
   var html = '<h1 class="section-title">' + esc(tr("mine_title")) + '</h1><p class="muted">' + esc(tr("mine_note")) + "</p>";
+  var stamps = store.contacts.filter(function (c) { var d = store.cache[c.token]; return d && d.passport; });
+  if (stamps.length) {
+    html += '<div class="passport"><b>✓ ' + esc(tr("passport_title")) + " · " + stamps.length + "</b>" +
+      '<span class="muted">' + esc(tr("passport_note")) + "</span>" +
+      stamps.map(function (c) { var d = store.cache[c.token];
+        return '<a class="list-item" href="' + esc(d.passport.url) + '"><span><b>' + esc(c.title) + "</b></span>" +
+          '<span class="arrow" aria-hidden="true">›</span></a>'; }).join("") + "</div>";
+  }
   if (!store.contacts.length) html += '<p class="empty">' + esc(tr("mine_empty")) + "</p>";
   html += store.contacts.map(function (c) {
     var cached = store.cache[c.token] || {};
@@ -455,7 +488,7 @@ function route() {
   var parts = location.hash.replace(/^#\/?/, "").split("/");
   var view = parts[0], arg = parts[1] ? decodeURIComponent(parts[1]) : null;
   if (view === "results") viewResults();
-  else if (view === "request" && arg) viewRequest(arg);
+  else if (view === "request" && arg) { if (parts[2] === "qr") ui.source = "qr"; viewRequest(arg); }
   else if (view === "card" && arg) viewCard(arg);
   else if (view === "mine") viewMine();
   else viewHome();
