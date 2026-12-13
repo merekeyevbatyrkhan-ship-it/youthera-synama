@@ -17,23 +17,36 @@ def sent():
 
 
 @pytest.fixture
-def client(tmp_path, sent):
+def make_client(tmp_path, sent):
+    """Собрать приложение для теста; **extra — отличия от обычных настроек (например, trust_proxy_headers)."""
+    apps = []
+
     def fake_sender(token, chat_id, text, button=None):
         sent.append((chat_id, text))
         return True
 
-    # TEST_DATABASE_URL=postgresql://... — прогнать те же тесты на Postgres, каждый в своей схеме.
-    pg = os.getenv("TEST_DATABASE_URL")
-    s = Settings(db_path=pg or str(tmp_path / "t.db"), db_schema=f"test_{secrets.token_hex(4)}",
-                 frontend_dir=str(tmp_path / "none"),
-                 public_base_url="https://synama.test", admin_token="secret",
-                 telegram_bot_token="bot", telegram_bot_username="synama_bot",
-                 telegram_team_chat_id="team", telegram_webhook_secret="hooksecret")
-    app = create_app(s, sender=fake_sender)
-    with app.state.catalog.db.connect() as c:  # у одного тестового взрослого подключён Telegram
-        c.execute("UPDATE adults SET telegram_chat_id = '555' WHERE id = 'test-adult-05'")
-    yield TestClient(app)
-    app.state.catalog.db.drop_schema()
+    def build(**extra):
+        # TEST_DATABASE_URL=postgresql://... — прогнать те же тесты на Postgres, каждый в своей схеме.
+        pg = os.getenv("TEST_DATABASE_URL")
+        s = Settings(db_path=pg or str(tmp_path / f"t{len(apps)}.db"), db_schema=f"test_{secrets.token_hex(4)}",
+                     frontend_dir=str(tmp_path / "none"),
+                     public_base_url="https://synama.test", admin_token="secret",
+                     telegram_bot_token="bot", telegram_bot_username="synama_bot",
+                     telegram_team_chat_id="team", telegram_webhook_secret="hooksecret", **extra)
+        app = create_app(s, sender=fake_sender)
+        with app.state.catalog.db.connect() as c:  # у одного тестового взрослого подключён Telegram
+            c.execute("UPDATE adults SET telegram_chat_id = '555' WHERE id = 'test-adult-05'")
+        apps.append(app)
+        return TestClient(app)
+
+    yield build
+    for app in apps:
+        app.state.catalog.db.drop_schema()
+
+
+@pytest.fixture
+def client(make_client):
+    return make_client()
 
 
 def adult_token(text):
@@ -131,14 +144,12 @@ def test_admin_protected_and_manual_confirmation(client):
     assert "скрин 13.12" in csv_text
 
 
-def test_erase_and_rate_limit(client):
+def test_erase(client):
     token = client.post("/api/contacts", json={"probe_id": "tech-talk-developer", "nickname": "Aru", "grade": 9}).json()["student_token"]
     assert client.delete(f"/api/contacts/{token}").json() == {"erased": True}
     v = client.get(f"/api/contacts/{token}").json()
     assert v["nickname"] == "—" and v["status"] == "cancelled"
-    codes = [client.post("/api/contacts", json={"probe_id": "tech-talk-developer", "nickname": "Bot", "grade": 9}).status_code
-             for _ in range(6)]
-    assert 429 in codes
+    # Ограничения частоты проверяются в test_rate_limits.py.
 
 
 def test_meta_bilingual(client):

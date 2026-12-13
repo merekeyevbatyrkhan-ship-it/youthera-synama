@@ -11,6 +11,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from . import bot
+from .config import client_ip
 from .contacts import ContactError
 from .forms import Form, choice_lists, probe_from_form
 from .i18n import t
@@ -64,7 +65,7 @@ def register(app, catalog, service, notifier, settings, limiter):
 
     @app.post("/admin/login")
     async def login(request: Request):
-        ip = request.client.host if request.client else "unknown"
+        ip = client_ip(request, settings)
         token = Form(await request.body()).get("token")
         if not settings.admin_token or not limiter.allow("login:" + ip) or \
                 not secrets.compare_digest(token, settings.admin_token):

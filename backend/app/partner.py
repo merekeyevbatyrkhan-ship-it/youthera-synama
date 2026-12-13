@@ -6,6 +6,7 @@
 from fastapi import Request
 from fastapi.responses import HTMLResponse
 
+from .config import client_ip
 from .contacts import contains_personal_data
 from .forms import Form, choice_lists, probe_from_form
 from .layout import esc, field, options, page
@@ -142,7 +143,7 @@ def register(app, catalog, notifier, settings, limiter):
             return HTMLResponse(render_form(lang, values, err, ref=ref, relay=bool(inviter)), status_code=code)
         if f.get("website"):  # ловушка для ботов: людям поле не видно
             return HTMLResponse(page(tx["title"], f'<p class="ok">{esc(tx["thanks"])}</p>', lang))
-        ip = request.client.host if request.client else "unknown"
+        ip = client_ip(request, settings)
         if not limiter.allow("partner:" + ip):
             return form_again(tx["too_many"], 429)
         if not f.flag("consent"):

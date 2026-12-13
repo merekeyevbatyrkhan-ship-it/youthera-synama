@@ -1,7 +1,7 @@
 """Исправления по внешней проверке: честная доставка, достоверная метрика, места, время встречи."""
 from datetime import datetime, timedelta, timezone
 
-from test_api import ADMIN, adult_token, client, sent  # noqa: F401 — фикстуры
+from test_api import ADMIN, adult_token, client, make_client, sent  # noqa: F401 — фикстуры
 from test_partner_admin import login
 
 REAL_PROBE = {

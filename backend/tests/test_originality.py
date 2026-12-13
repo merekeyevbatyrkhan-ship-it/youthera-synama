@@ -4,7 +4,7 @@ import sqlite3
 
 from app.config import Settings
 from app.db import Database
-from test_api import ADMIN, adult_token, client, sent  # noqa: F401 — фикстуры
+from test_api import ADMIN, adult_token, client, make_client, sent  # noqa: F401 — фикстуры
 from test_partner_admin import PARTNER_FORM, login
 
 

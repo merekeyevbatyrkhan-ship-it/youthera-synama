@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import admin, adult_page, bot, partner, public_pages
-from .config import Settings
+from .config import Settings, client_ip
 from .contacts import ContactError, ContactService
 from .db import Database
 from .i18n import t
@@ -79,6 +79,9 @@ class RateLimiter:
         return True
 
 
+IP_REQUESTS_PER_WINDOW = 30  # заявок с одного IP за 10 минут
+
+
 def create_app(settings: Settings | None = None, sender=send_telegram) -> FastAPI:
     settings = settings or Settings.from_env()
     db = Database(settings.db_path, settings.db_schema)
@@ -89,7 +92,9 @@ def create_app(settings: Settings | None = None, sender=send_telegram) -> FastAP
     notifier = Notifier(settings.telegram_bot_token, settings.telegram_team_chat_id, sender=sender)
     service = ContactService(db, catalog, notifier, settings.public_base_url)
     service.purge_old(settings.retention_days)
-    limiter = RateLimiter(limit=5, window_s=600)
+    # Целый класс в школьном Wi-Fi выходит в интернет с одного IP — лимит должен его пропускать.
+    # От спама взрослому защищает отдельный лимит на пробу (contacts.PROBE_REQUESTS_PER_HOUR).
+    limiter = RateLimiter(limit=IP_REQUESTS_PER_WINDOW, window_s=600)
     form_limiter = RateLimiter(limit=10, window_s=3600)
 
     app = FastAPI(title="Сынама API", version="0.2.0")
@@ -145,8 +150,7 @@ def create_app(settings: Settings | None = None, sender=send_telegram) -> FastAP
 
     @app.post("/api/contacts", status_code=201)
     def create_contact(body: ContactIn, request: Request):
-        ip = request.client.host if request.client else "unknown"
-        if not limiter.allow(ip):
+        if not limiter.allow(client_ip(request, settings)):
             raise ContactError("too_many_requests", 429)
         created = service.create(body.probe_id, body.nickname, body.grade, body.lang, is_demo=body.demo, source=body.source)
         row = service.by_student_token(created["student_token"])

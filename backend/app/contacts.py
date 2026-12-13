@@ -27,6 +27,10 @@ ACTIVE = ("requested", "confirmed")  # занимают место у взрос
 CONFIRMED_OR_LATER = ("confirmed", "completed", "not_completed", "repeat_invited")
 PASSPORT_STATUSES = ("completed", "repeat_invited")  # запись в паспорте проб
 REQUEST_HOLD_HOURS = 72  # сколько запрос без ответа держит место
+# Защита взрослого от спама: не больше N новых заявок на одну пробу за час. Считаем по базе,
+# а не в памяти, поэтому лимит общий для всех экземпляров функции на Vercel. Отменённые заявки
+# тоже считаются: место они освобождают, а сообщение взрослому уже ушло.
+PROBE_REQUESTS_PER_HOUR = 6
 
 # Защита персональных данных несовершеннолетних: не принимаем телефоны, почту, ссылки.
 _PHONE = re.compile(r"(\d[\s\-()]*){7,}")
@@ -70,6 +74,13 @@ class ContactService:
                 f"SELECT probe_id, COUNT(*) n FROM contacts WHERE status IN ({','.join('?' * len(ACTIVE))}) "
                 "AND NOT (status = 'requested' AND created_at < ?) GROUP BY probe_id", (*ACTIVE, stale)).fetchall()
         return {r["probe_id"]: r["n"] for r in rows}
+
+    def recent_requests(self, probe_id: str) -> int:
+        """Сколько заявок на пробу создано за последний час (в любом статусе)."""
+        since = (datetime.now(timezone.utc) - timedelta(hours=1)).replace(microsecond=0).isoformat()
+        with self.db.connect() as c:
+            return c.execute("SELECT COUNT(*) AS n FROM contacts WHERE probe_id = ? AND created_at >= ?",
+                             (probe_id, since)).fetchone()["n"]
 
     def by_student_token(self, token: str):
         with self.db.connect() as c:
@@ -153,6 +164,8 @@ class ContactService:
             raise ContactError("no_personal_data")
         if self.active_load().get(probe_id, 0) >= probe["capacity"]:
             raise ContactError("probe_full", 409)
+        if self.recent_requests(probe_id) >= PROBE_REQUESTS_PER_HOUR:
+            raise ContactError("probe_busy", 429)
 
         student_token = secrets.token_urlsafe(16)
         adult_token = secrets.token_urlsafe(16)

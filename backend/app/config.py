@@ -20,6 +20,10 @@ class Settings:
     telegram_webhook_secret: str = ""  # секрет в адресе вебхука
     retention_days: int = 90          # через сколько дней обезличиваем заявки
     seed_test_data: bool = True       # загружать тестовые пробы в пустую базу
+    # Верить заголовку X-Forwarded-For с адресом посетителя. Включается само на Vercel (переменная VERCEL):
+    # Vercel перезаписывает этот заголовок, клиент не может его подделать. Вне Vercel заголовок мог
+    # прислать сам клиент, поэтому там берём адрес соединения.
+    trust_proxy_headers: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -38,4 +42,14 @@ class Settings:
             telegram_webhook_secret=env("TELEGRAM_WEBHOOK_SECRET", ""),
             retention_days=int(env("SYNAMA_RETENTION_DAYS", "90")),
             seed_test_data=env("SYNAMA_SEED_TEST_DATA", "1") != "0",
+            trust_proxy_headers=bool(env("VERCEL")),
         )
+
+
+def client_ip(request, settings: Settings) -> str:
+    """Адрес посетителя для ограничения частоты. Нигде не сохраняется — только в памяти лимитера."""
+    if settings.trust_proxy_headers:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"

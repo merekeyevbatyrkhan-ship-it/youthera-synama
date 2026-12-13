@@ -1,7 +1,7 @@
 """Анкета партнёра → модерация в админке → реальная проба → реальная метрика; Telegram-привязка."""
 import re
 
-from test_api import ADMIN, adult_token, client, sent  # noqa: F401 — фикстуры
+from test_api import ADMIN, adult_token, client, make_client, sent  # noqa: F401 — фикстуры
 
 PARTNER_FORM = {
     "name": "Айгерим", "contact": "команде: через учителя информатики",
