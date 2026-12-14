@@ -1,0 +1,18 @@
+# В образ входят исходники и открытые данные 12 тестовых проб.
+.git
+.vercel
+.claude
+**/.env*
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/*.pyc
+**/*.db*
+**/*.sqlite*
+**/*.dump
+**/*.bak
+**/*.pem
+**/*.key
+**/*.private.json
+**/*.csv
+backend/tests

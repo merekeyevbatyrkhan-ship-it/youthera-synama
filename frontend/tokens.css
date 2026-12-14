@@ -1,0 +1,5 @@
+:root {
+  --bg:#f6f8fd; --card:#fff; --ink:#172542; --muted:#53637b; --line:#dae1ef;
+  --brand:#254fc8; --brand-soft:#edf2ff; --accent:#ffd751;
+  --danger:#ae2835; --ok:#106143; --radius:16px; --tap:48px;
+}

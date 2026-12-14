@@ -1,0 +1,4 @@
+# Зависимости для Vercel (то же, что backend/requirements.txt, без локального сервера uvicorn)
+fastapi>=0.115
+segno
+pg8000
