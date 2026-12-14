@@ -27,3 +27,20 @@ Pods/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Сынама · локальные данные, ключи инфраструктуры и выгрузки
+.env*
+!/.env.example
+.vercel/
+.claude/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite*
+*.dump
+*.bak
+*.pem
+*.key
+backend/data/*.private.json
+contacts*.csv
