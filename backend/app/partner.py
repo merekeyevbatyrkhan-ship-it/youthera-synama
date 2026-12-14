@@ -158,7 +158,7 @@ def form_errors(f: Form, lang: str) -> dict:
 
 
 def render_form(lang: str, values: dict | None = None, error: str | None = None, ref: str = "",
-                relay: bool = False, errors: dict | None = None) -> str:
+                relay: bool = False, errors: dict | None = None, preview: bool = False) -> str:
     tx, v, ch = T[lang], values or {}, choices(lang)
     errors = errors or {}
     other = "kk" if lang == "ru" else "ru"
@@ -220,7 +220,7 @@ def render_form(lang: str, values: dict | None = None, error: str | None = None,
 <p class="muted small">{esc(tx["privacy"])}</p>
 <label class="check"><input type="checkbox" id="consent" name="consent" value="1" required{checked}{error_attrs("consent", consent)}>
 {esc(tx["consent"])}</label>{error_hint("consent", consent)}
-<button class="btn wide" type="submit">{esc(tx["send"])}</button>
+<button class="btn wide" type="submit"{" disabled" if preview else ""}>{esc(tx["send"])}</button>
 </form>"""
     return page(tx["title"], body, lang, extra_css=CSS)
 
@@ -241,14 +241,22 @@ def register(app, catalog, notifier, settings, limiter):
     def lang_of(v):
         return v if v in T else "ru"
 
+    def preview_note(lang):
+        return ("Алдын ала қарау. Нақты деректерді енгізбеңіз. Сауалнама жіберілмейді." if lang == "kk" else
+                "Предпросмотр. Не вводите реальные данные. Отправка анкеты отключена.")
+
     @app.get("/partner", response_class=HTMLResponse)
     def partner_form(lang: str = "ru", ref: str = ""):
         ref = ref[:20]
-        return render_form(lang_of(lang), ref=ref, relay=bool(catalog.adult_by_ref(ref)))
+        lang = lang_of(lang)
+        return render_form(lang, ref=ref, relay=bool(catalog.adult_by_ref(ref)), preview=settings.preview,
+                           error=preview_note(lang) if settings.preview else None)
 
     @app.post("/partner", response_class=HTMLResponse)
     async def partner_submit(request: Request, lang: str = "ru"):
         lang = lang_of(lang)
+        if settings.preview:
+            return HTMLResponse(page(T[lang]["title"], preview_note(lang), lang), status_code=403)
         tx = T[lang]
         f = Form(await request.body())
         if f.get("website"):  # Ловушка для ботов.

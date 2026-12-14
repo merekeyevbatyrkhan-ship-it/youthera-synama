@@ -1,5 +1,6 @@
 """Настройки берутся из переменных окружения, чтобы не хранить секреты в репозитории."""
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,11 +25,18 @@ class Settings:
     # Vercel перезаписывает этот заголовок, клиент не может его подделать. Вне Vercel заголовок мог
     # прислать сам клиент, поэтому там берём адрес соединения.
     trust_proxy_headers: bool = False
+    preview: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
         d = cls()
         env = os.getenv
+        # Vercel монтирует исходники только для чтения. Предпросмотр отделён от рабочих данных.
+        if env("VERCEL_ENV") == "preview":
+            host = env("VERCEL_URL")
+            return cls(preview=True, db_path=str(Path(tempfile.gettempdir()) / "synama-preview.db"),
+                       public_base_url=f"https://{host}" if host else d.public_base_url,
+                       trust_proxy_headers=True)
         return cls(
             db_path=env("DATABASE_URL") or env("SYNAMA_DB", d.db_path),
             db_schema=env("SYNAMA_DB_SCHEMA", d.db_schema),

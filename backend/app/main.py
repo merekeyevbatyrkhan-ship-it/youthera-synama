@@ -153,6 +153,7 @@ def create_app(settings: Settings | None = None, sender=send_telegram) -> FastAP
     def meta(lang: Lang = "ru"):
         probes = catalog.all()
         return {
+            "preview": settings.preview,
             "has_real": any(not p["is_test"] for p in probes),
             "city": city.city.get(lang) or city.city.get("ru"),
             "data_note": (city.data_note.get(lang) or city.data_note.get("ru")) if any(p["is_test"] for p in probes) else None,

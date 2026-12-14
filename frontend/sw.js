@@ -1,5 +1,5 @@
 /* Оболочка обновляется целиком. Ответы с личными ссылками никогда не попадают в Cache Storage. */
-var VERSION = "synama-v7-65ab924c75";
+var VERSION = "synama-v7-90a1b426e6";
 var SHELL = ["./", "index.html", "app.js", "tokens.css", "styles.css", "manifest.json",
              "icon.svg", "icon-192.png", "icon-512.png", "oral.svg", "hands.svg", "tech.svg", "people.svg"];
 

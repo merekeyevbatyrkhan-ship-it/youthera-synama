@@ -34,6 +34,7 @@ var I18N = {
     find: "Подобрать пробы",
     need_interest: "Выбери интересное тебе занятие.",
     need_grade: "Выбери свой класс.",
+    preview: "Демо · временные тестовые пробы.",
     examples: "Пока только тестовые пробы.",
     mixed: "В подборке есть тестовые примеры.",
     intro: "Как устроены пробы",
@@ -166,6 +167,7 @@ var I18N = {
     find: "Сынамаларды табу",
     need_interest: "Қызыққан ісіңді таңда.",
     need_grade: "Сыныбыңды таңда.",
+    preview: "Демо · уақытша сынақ мысалдары.",
     examples: "Әзірге тек сынақ мысалдары бар.",
     mixed: "Тізімде сынақ мысалдары бар.",
     intro: "Сынамалар туралы",
@@ -374,7 +376,7 @@ function notice() {
 function metaNote() {
   const m = ui.meta;
   if (!$("note")) return;
-  const key = !m ? "intro" : !m.has_real ? "examples" : m.data_note ? "mixed" : "intro";
+  const key = !m ? "intro" : m.preview ? "preview" : !m.has_real ? "examples" : m.data_note ? "mixed" : "intro";
   $("note").innerHTML = icon("info") + `<span>${tr(key)} <a href="#/about">${tr("details")}</a></span>`;
 }
 function home() {
@@ -395,7 +397,7 @@ function home() {
   const lang = store.lang;
   api("/api/meta?lang=" + lang).then(m => {
     if (lang !== store.lang) return;
-    ui.meta = {has_real: m.has_real, data_note: !!m.data_note};
+    ui.meta = {preview: m.preview, has_real: m.has_real, data_note: !!m.data_note};
     metaNote();
     if (m.stale) { ui.stale = true; notice(); }
   }).catch(() => { ui.stale = true; notice(); });
