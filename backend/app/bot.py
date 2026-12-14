@@ -15,12 +15,16 @@ TEXTS = {
     "ru": {
         "linked": "Готово, {name}! Запросы школьников на пробы будут приходить сюда. "
                   "В каждом запросе — ссылка, где можно подтвердить или отказаться.",
+        "already": "Вы уже подключены. Новые запросы придут в этот чат.",
+        "conflict": "Этот код уже использован. Если вы сменили Telegram, напишите команде «Сынамы».",
         "unknown": "Здравствуйте! Это бот «Сынама» — пробы профессий для школьников Уральска. "
                    "Чтобы получать запросы, откройте персональную ссылку от команды или заполните анкету партнёра на сайте.",
     },
     "kk": {
         "linked": "Дайын, {name}! Оқушылардың сынамаға сұраныстары осында келеді. "
                   "Әр сұраныста растауға не бас тартуға болатын сілтеме бар.",
+        "already": "Сіз бұрын қосылғансыз. Жаңа сұраныстар осы чатқа келеді.",
+        "conflict": "Бұл код бұрын қолданылған. Telegram аккаунтыңыз өзгерсе, «Сынама» тобына жазыңыз.",
         "unknown": "Сәлеметсіз бе! Бұл «Сынама» боты — Орал оқушыларына арналған мамандық сынамалары. "
                    "Сұраныстарды алу үшін команданың жеке сілтемесін ашыңыз немесе сайттағы серіктес сауалнамасын толтырыңыз.",
     },
@@ -41,12 +45,20 @@ def handle_update(update: dict, catalog, notifier) -> str | None:
         return reply
     if command != "/start":
         return None
+    # Ники и личные ссылки на встречи нельзя рассылать в группы. /id там остаётся доступной.
+    if msg["chat"].get("type", "private") != "private" or str(chat_id).startswith("-"):
+        return None
     parts = text.split(maxsplit=1)
-    adult = catalog.link_telegram(parts[1].strip(), str(chat_id)) if len(parts) > 1 else None
-    if adult:
-        lang = adult["lang"] if adult["lang"] in TEXTS else "ru"
+    adult, result = catalog.link_telegram(parts[1].strip(), str(chat_id)) if len(parts) > 1 else (None, "unknown")
+    lang = adult["lang"] if adult and adult["lang"] in TEXTS else "ru"
+    if result == "linked":
         reply = TEXTS[lang]["linked"].format(name=adult["name"])
         notifier.notify_team(f"Взрослый «{adult['name']}» ({adult['id']}) подключил Telegram.")
+    elif result == "conflict":
+        reply = TEXTS[lang]["conflict"]
+        notifier.notify_team(f"Попытка подключить наставника {adult['id']} из другого чата. Привязка не изменена.")
+    elif result == "already":
+        reply = TEXTS[lang]["already"]
     else:
         reply = TEXTS["ru"]["unknown"] + "\n\n" + TEXTS["kk"]["unknown"]
     notifier.send(str(chat_id), reply)

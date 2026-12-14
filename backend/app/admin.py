@@ -1,21 +1,22 @@
 """Админка команды /admin: пробы, взрослые, журнал контактов, метрика, Telegram.
 
 Вход по ADMIN_TOKEN → cookie (HttpOnly, SameSite=Strict — защищает и от CSRF).
-Страницы — простой HTML без JS, чтобы работали и с телефона.
+Серверный HTML работает без JS, скрипт нужен только для копирования одним нажатием.
 """
 import hashlib
 import hmac
 import secrets
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from . import bot
 from .config import client_ip
-from .contacts import ContactError
+from .contacts import ContactError, TRANSITIONS, contains_personal_data
 from .forms import Form, choice_lists, probe_from_form
-from .i18n import t
-from .layout import esc, field, options, page
+from .layout import esc, field, options, oral_time, page
 from .probes import TEXT_FIELDS, ProbeDataError
 
 COOKIE = "synama_admin"
@@ -33,15 +34,165 @@ def is_admin(request: Request, admin_token: str) -> bool:
     if not admin_token:
         return False
     header = request.headers.get("x-admin-token", "")
-    if header and secrets.compare_digest(header, admin_token):
+    if header and secrets.compare_digest(header.encode(), admin_token.encode()):
         return True
-    return secrets.compare_digest(request.cookies.get(COOKIE, ""), cookie_value(admin_token))
+    return secrets.compare_digest(request.cookies.get(COOKIE, "").encode(), cookie_value(admin_token).encode())
 
 
 def nav() -> str:
-    return ('<div class="top"><b>Сынама · админка</b><nav><a href="/admin">Сводка</a><a href="/admin/probes">Пробы</a>'
+    return ('<div class="top noprint"><b class="mark"><img src="/icon.svg" alt="" width="30" height="30">Сынама · админка</b><nav><a href="/admin">Сводка</a><a href="/admin/probes">Пробы</a>'
             '<a href="/admin/adults">Взрослые</a><a href="/admin/contacts">Журнал</a>'
-            '<a href="/admin/logout">Выйти</a></nav></div>')
+            '<a href="/admin/jury">Для жюри</a><a href="/admin/logout">Выйти</a></nav></div>')
+
+
+EVENTS = {
+    "requested": "Заявка создана", "confirmed": "Подтверждено", "declined": "Отказ",
+    "completed": "Проба прошла", "not_completed": "Не состоялась", "repeat_invited": "Пригласили снова",
+    "cancelled": "Отменено", "forwarded": "Переслано вручную", "demo": "Отмечено как демо",
+    "delivery_failed": "Уведомление не доставлено", "erased": "Данные удалены",
+}
+ACTORS = {"student": "школьник", "adult": "наставник", "admin": "команда", "system": "система"}
+ADMIN_STYLE = """
+.btn[hidden]{display:none}
+.top nav{display:flex;flex-wrap:wrap;gap:3px;padding:4px;background:white;border:1px solid var(--line);border-radius:14px}
+.top nav a{margin:0;text-decoration:none;padding:9px 12px;font-size:15px}
+.top nav a:hover,.top nav a:focus-visible{background:var(--brand-soft);border-radius:10px}
+.task .tag{margin-right:8px}
+@media(max-width:520px){
+  .top nav{display:grid;grid-template-columns:repeat(3,1fr);width:100%}
+  .top nav a{text-align:center;padding:11px 2px;font-size:14px}
+  .mark{font-size:18px}
+}
+.task{padding:12px 0}.task+.task{border-top:1px solid var(--line)}
+.task textarea{margin-top:8px}.task a{display:inline-block;min-height:44px;padding:10px 0}
+.card:target{outline:3px solid var(--brand);scroll-margin-top:12px}
+.card .btn{margin-top:8px}
+.probes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
+.probes .card{margin:0}.probes h2{font-size:18px}
+.card summary{line-height:1.45}
+.history{padding-left:20px}.history li{margin-bottom:6px}
+@media print{.card{break-inside:avoid}}
+"""
+COPY_SCRIPT = '<script src="/admin/copy.js" defer></script>'
+
+
+def valid_note(note: str | None) -> bool:
+    text = (note or "").strip()
+    return 3 <= len(text) <= 300 and not contains_personal_data(text)
+
+
+def event(c: dict, status: str):
+    return next((e for e in reversed(c["events"]) if e["status"] == status), None)
+
+
+def confirmation_source(c: dict) -> str:
+    confirmation = event(c, "confirmed")
+    if not confirmation:
+        return ""
+    if confirmation["actor"] == "admin":
+        return "Команда по доказательству"
+    if confirmation["actor"] != "adult":
+        return "Источник не указан"
+    channel = "Telegram" if c["notify_channel"] == "telegram" else "вручную"
+    return f"Страница наставника · {channel}"
+
+
+def real_contact(c, adults):
+    # Тот же фильтр, что в ContactService.metrics. Берём взрослого на момент заявки.
+    adult = adults.get(c["adult_id"])
+    return (not c["is_test_probe"] and not c["is_demo"] and adult is not None
+            and adult["is_test"] == 0 and bool(adult["consent_at"]))
+
+
+def date_label(iso: str) -> str:
+    return oral_time(iso).strftime("%d.%m.%Y %H:%M")
+
+
+def title_of(probe: dict) -> str:
+    return esc((probe.get("ru") or probe.get("kk") or {}).get("title") or probe["id"])
+
+
+def copy_control(text, label: str) -> str:
+    # Текст доступен для ручного выделения и без JS или разрешения на буфер обмена.
+    return f"""<div><textarea aria-label="{label}" rows="3" readonly>{esc(text)}</textarea>
+<button class="btn s sec" type="button" data-copy hidden>{label}</button>
+<span class="small" role="status"></span></div>"""
+
+
+def manual_form(c: dict) -> str:
+    if c["notify_channel"] != "manual" or c["status"] != "requested":
+        return ""
+    if not c["adult_message"]:
+        return '<p class="err">Не удалось подготовить сообщение. Проверьте пробу.</p>'
+    return f"""{copy_control(c["adult_message"], "Скопировать сообщение")}
+<form action="/admin/contacts/{c["id"]}/forwarded" method="post">
+<label>Заметка о пересылке <span class="hint">Необязательно. Без телефона, почты и ссылок.</span>
+<input name="note" placeholder="WhatsApp 13.12 15:40" maxlength="300"></label>
+<button class="btn s">Я переслал(а) взрослому</button></form>"""
+
+
+def webhook_ready(settings) -> bool:
+    return bool(settings.telegram_bot_token.strip() and settings.telegram_webhook_secret.strip()
+                and settings.public_base_url.startswith("https://"))
+
+
+def queue(contacts, probes, adults, settings) -> str:
+    now = datetime.now(timezone.utc)
+    tasks, warnings = [], []
+    names, recent = Counter(), Counter()
+    for c in contacts:
+        if real_contact(c, adults):
+            if c["nickname"] != "—":
+                names[c["probe_id"], c["nickname"].casefold()] += 1
+            if now - oral_time(c["created_at"]) <= timedelta(minutes=10):
+                recent[c["probe_id"]] += 1
+    for c in reversed(contacts):
+        cid, pid = c["id"], c["probe_id"]
+        title = title_of(probes.get(pid, {"id": pid}))
+        label = " · демо" if c["is_demo"] else " · тест" if c["is_test_probe"] else ""
+        link = f'<a href="/admin/contacts#contact-{cid}">№{cid} · {title}{label}</a>'
+        if real_contact(c, adults) and names[pid, c["nickname"].casefold()] > 1:
+            warnings.append(f"Повторяется ник · {link}")
+        if c["status"] == "requested":
+            if c["notify_channel"] == "manual" and not event(c, "forwarded"):
+                adult = adults.get(c["adult_id"])
+                name = esc(adult["name"]) if adult else ""
+                issue = '<p class="err">Уведомление не доставлено</p>' if event(c, "delivery_failed") else ""
+                tasks.append(f'<b>Переслать вручную · {name}</b> {link} {issue}{manual_form(c)}')
+            elif c["notify_channel"] == "pending":
+                tasks.append(f"<b>Проверить доставку</b> {link}")
+            if now - oral_time(c["created_at"]) > timedelta(hours=24):
+                tasks.append(f"<b>Без ответа больше суток</b> · Напомнить наставнику {link}")
+        if c["status"] == "confirmed":
+            accepted = event(c, "confirmed")
+            if accepted and now - oral_time(accepted["at"]) > timedelta(days=2):
+                tasks.append(f"<b>Уточнить итог</b> · С подтверждения прошло больше двух дней {link}")
+    for pid, count in recent.items():
+        if count > 3:
+            noun = "заявки" if count == 4 else "заявок"
+            warnings.append(f"{count} {noun} за 10 минут · {title_of(probes.get(pid, {'id': pid}))}")
+    for p in probes.values():
+        if p["status"] == "pending":
+            tasks.append(f'<b>Проверить анкету</b> <a href="/admin/probes/{esc(p["id"])}">{title_of(p)}</a>')
+    for a in adults.values():
+        if not a["is_test"] and a["consent_at"] and not a["telegram_chat_id"]:
+            tasks.append(f'<b>Подключить Telegram</b> <a href="/admin/adults#{esc(a["id"])}">{esc(a["name"])}</a>')
+    if not settings.telegram_team_chat_id.strip():
+        warnings.append("Чат команды не задан. Отправьте боту /id в чате и укажите номер в TELEGRAM_TEAM_CHAT_ID.")
+    if not settings.telegram_bot_token.strip():
+        warnings.append("Задайте TELEGRAM_BOT_TOKEN. Сейчас нужна ручная пересылка.")
+    if not settings.telegram_bot_username.strip():
+        warnings.append("Для ссылок на бота задайте TELEGRAM_BOT_USERNAME.")
+    if not settings.telegram_webhook_secret.strip():
+        warnings.append("Вебхук отключён. Нужен TELEGRAM_WEBHOOK_SECRET.")
+    if not settings.public_base_url.startswith("https://"):
+        warnings.append("Для вебхука нужен публичный адрес HTTPS в PUBLIC_BASE_URL.")
+    if not any(p["adult_confirmed"] and not p["is_test"] for p in probes.values()):
+        warnings.append('Нет активных реальных проб. <a href="/partner">Анкета для наставника</a>')
+    content = "".join(f'<div class="task">{task}</div>' for task in tasks)
+    notices = "".join(f"<li>{warning}</li>" for warning in warnings)
+    return ((content or '<p class="ok">Всё сделано. Новых задач нет.</p>') +
+            (f'<aside class="note"><b>Проверьте</b><ul>{notices}</ul></aside>' if notices else ""))
 
 
 def register(app, catalog, service, notifier, settings, limiter):
@@ -68,7 +219,7 @@ def register(app, catalog, service, notifier, settings, limiter):
         ip = client_ip(request, settings)
         token = Form(await request.body()).get("token")
         if not settings.admin_token or not limiter.allow("login:" + ip) or \
-                not secrets.compare_digest(token, settings.admin_token):
+                not secrets.compare_digest(token.encode(), settings.admin_token.encode()):
             return RedirectResponse("/admin/login?error=1", status_code=303)
         resp = RedirectResponse("/admin", status_code=303)
         resp.set_cookie(COOKIE, cookie_value(settings.admin_token), httponly=True, samesite="strict",
@@ -82,6 +233,26 @@ def register(app, catalog, service, notifier, settings, limiter):
         resp.delete_cookie(COOKIE)
         return resp
 
+    @app.get("/admin/copy.js", include_in_schema=False)
+    def clipboard_script(request: Request):
+        if (r := guard(request)):
+            return r
+        return Response("""document.querySelectorAll('[data-copy]').forEach(function (button) {
+  button.hidden = false;
+  button.addEventListener('click', async function () {
+    const field = button.previousElementSibling;
+    const status = button.nextElementSibling;
+    try {
+      await navigator.clipboard.writeText(field.value);
+      status.textContent = 'Скопировано';
+    } catch {
+      field.focus();
+      field.select();
+      status.textContent = 'Выделено. Нажмите «Копировать» в меню телефона.';
+    }
+  });
+});""", media_type="text/javascript")
+
     # ---------- сводка ----------
     @app.get("/admin", response_class=HTMLResponse)
     def dashboard(request: Request, msg: str = ""):
@@ -89,49 +260,84 @@ def register(app, catalog, service, notifier, settings, limiter):
             return r
         m = service.metrics()
         real, everything = m["real"], m["all_including_test"]
-        probes = catalog.list_all()
-        pending = [p for p in probes if p["status"] == "pending"]
-        active_real = sum(p["status"] == "active" and not p["is_test"] for p in probes)
-        relay_adults = sum(bool(a["referred_by"]) for a in catalog.list_adults())
-        tg = ("✅ бот настроен" + (f" (@{esc(settings.telegram_bot_username)})" if settings.telegram_bot_username else "")
-              if settings.telegram_bot_token else "⚠️ TELEGRAM_BOT_TOKEN не задан — запросы взрослым пересылаются вручную")
-        webhook_btn = ('<form method="post" action="/admin/telegram/webhook" class="inline">'
-                       '<button class="btn s sec">Подключить вебхук бота</button></form>'
-                       if settings.telegram_bot_token and settings.public_base_url.startswith("https://") else "")
-        pend = "".join(f'<li><a href="/admin/probes/{esc(p["id"])}">{esc((p.get("ru") or p.get("kk") or {}).get("title"))}</a></li>'
-                       for p in pending) or "<li class='muted'>нет</li>"
-        body = f"""{nav()}{f'<p class="ok">{esc(msg)}</p>' if msg else ''}
-<h1>Метрика: подтверждённые контакты</h1>
-<p class="muted">Считаются только реальные пробы и не демо-заявки. Цель за 72 часа: 3 контакта, 3 школьника, 2 взрослых.</p>
+        probes = {p["id"]: p for p in catalog.list_all()}
+        adults = {a["id"]: a for a in catalog.list_adults()}
+        contacts = service.admin_list()
+        relay_adults = sum(bool(a["referred_by"]) for a in adults.values())
+        demos = sum(c["is_demo"] and not c["is_test_probe"] for c in contacts)
+        erased = sum(1 for c in contacts if c["nickname"] == "—" and real_contact(c, adults)
+                     and event(c, "confirmed"))
+        tasks = queue(contacts, probes, adults, settings)
+        webhook = ""
+        if webhook_ready(settings):
+            webhook = """<form method="post" action="/admin/telegram/webhook">
+<p class="small muted">Настройки заполнены. Если бот не отвечает на /start, проверьте подключение вебхука.</p>
+<button class="btn s sec">Подключить вебхук бота</button></form>"""
+        feedback = {"connected": '<p class="ok">Вебхук подключён.</p>',
+                    "failed": '<p class="err">Не удалось подключить вебхук. Проверьте настройки.</p>'}
+        body = f"""{nav()}{feedback.get(msg, "")}
+<h1>Что сделать сейчас</h1>
+<section class="card">{tasks}</section>
+<h2>Подтверждённые контакты</h2>
+<p class="muted">Старт с нуля. Цель за 72 часа — три контакта с участием трёх школьников и двух наставников.
+В зачёт идут реальные заявки к наставникам с действующим согласием.</p>
 <div class="stats">
-<div class="stat"><b>{real["confirmed"]} / 3</b>подтверждено взрослыми</div>
-<div class="stat"><b>{real["unique_students_confirmed"]} / 3</b>разных школьников</div>
-<div class="stat"><b>{real["unique_adults_confirmed"]} / 2</b>разных взрослых</div>
-<div class="stat"><b>{real["requests"]}</b>запросов к реальным пробам</div>
+<div class="stat"><b>{real["confirmed"]} / 3</b>подтверждено</div>
+<div class="stat"><b>{real["unique_students_confirmed"]} / 3</b>школьников</div>
+<div class="stat"><b>{real["unique_adults_confirmed"]} / 2</b>наставников</div>
+</div>
+<p class="small muted">Число школьников оцениваем по сочетанию ника и класса. Обезличено после подтверждения: {erased}. Демо-заявок к реальным пробам: {demos}.</p>
+<p><a class="btn" href="/admin/jury">Отчёт для жюри</a> <a class="btn sec" href="/admin/contacts">Открыть журнал</a></p>
+<h2>Реальные заявки</h2><div class="stats">
+<div class="stat"><b>{real["requests"]}</b>заявок</div>
 <div class="stat"><b>{real["completed"]}</b>проб пройдено</div>
 <div class="stat"><b>{real["repeat_invited"]}</b>пригласили снова</div>
-</div>
-<h2>Что отличает «Сынаму»</h2>
-<div class="stats">
-<div class="stat"><b>{m["passports"]["real"]}</b>записей в «Паспорте проб» (реальные; всего {m["passports"]["issued"]})</div>
-<div class="stat"><b>{m["by_source"]["qr"]}</b>заявок по QR-плакатам</div>
-<div class="stat"><b>{relay_adults}</b>взрослых пришли по эстафете</div>
-</div>
-<p class="small muted">Вместе с тестовыми: запросов {everything["requests"]}, подтверждено {everything["confirmed"]}.
-Каналы: Telegram {m["by_channel"]["telegram"]}, вручную {m["by_channel"]["manual"]}. <a href="/api/admin/contacts.csv">Скачать журнал CSV</a></p>
-<h2>Пробы на проверке ({len(pending)})</h2><ul>{pend}</ul>
-<p>Реальных активных проб: <b>{active_real}</b>. Анкета для взрослых: <a href="/partner">/partner</a> — отправьте ссылку наставникам.</p>
-<h2>Telegram</h2><p>{tg} {webhook_btn}</p>"""
-        return page("Сводка", body, wide=True)
+<div class="stat"><b>{m["passports"]["real"]}</b>записей в паспорте</div></div>
+<details class="card"><summary>Все заявки, включая тестовые и демо</summary>
+<p>Запросов {everything["requests"]}, подтверждено {everything["confirmed"]}, записей в паспорте {m["passports"]["issued"]}.</p>
+<p>Через Telegram {m["by_channel"]["telegram"]}, вручную {m["by_channel"]["manual"]}.
+По QR-плакатам подано {m["by_source"]["qr"]} заявок.
+{relay_adults} взрослых пришли по эстафете.</p>
+<a href="/api/admin/contacts.csv">Скачать полный журнал CSV</a></details>
+<h2>Подключение наставников</h2>
+<p><a href="/partner">Анкета для наставника</a> · <a href="/admin/adults">Проверить Telegram</a></p>
+{webhook}{COPY_SCRIPT}"""
+        return page("Сводка", body, wide=True, extra_css=ADMIN_STYLE)
+
+    @app.get("/admin/jury", response_class=HTMLResponse)
+    def jury(request: Request):
+        if (r := guard(request)):
+            return r
+        adults = {a["id"]: a for a in catalog.list_adults()}
+        titles = {p["id"]: title_of(p) for p in catalog.list_all()}
+        cards = []
+        for c in service.admin_list():
+            confirmation = event(c, "confirmed")
+            if not confirmation or not real_contact(c, adults):
+                continue
+            # Показываем только перечисленные поля. Даже ссылки на паспорта раскрывают ники.
+            title = titles.get(c["probe_id"], "Проба без названия")
+            if contains_personal_data(title):
+                title = "Название скрыто для защиты контактов"
+            passport = "Паспорт выдан" if c["passport_url"] else "Паспорта нет"
+            cards.append(f"""<article class="card"><h2>{title}</h2>
+<p>{date_label(confirmation["at"])} · {c["grade"]} класс</p>
+<p>{confirmation_source(c)} · {passport}</p></article>""")
+        body = f"""{nav()}<h1>Подтверждённые контакты · {len(cards)}</h1>
+<p>Уральск · время UTC+5. Только реальные подтверждения при действующем согласии наставника.</p>
+{"".join(cards) or '<p class="note">Подтверждённых контактов пока нет.</p>'}"""
+        return page("Для жюри", body, wide=True, extra_css=ADMIN_STYLE)
 
     @app.post("/admin/telegram/webhook")
     def connect_webhook(request: Request):
         if (r := guard(request)):
             return r
-        secret = settings.telegram_webhook_secret or "hook"
+        if not webhook_ready(settings):
+            return RedirectResponse("/admin?msg=failed", status_code=303)
+        secret = settings.telegram_webhook_secret
         res = bot.set_webhook(settings.telegram_bot_token, f"{settings.public_base_url}/api/telegram/webhook/{secret}", secret)
         ok = bool(res and res.get("ok"))
-        return RedirectResponse("/admin?msg=" + ("Вебхук подключён" if ok else "Не удалось подключить вебхук"), status_code=303)
+        return RedirectResponse("/admin?msg=" + ("connected" if ok else "failed"), status_code=303)
 
     # ---------- пробы ----------
     @app.get("/admin/probes", response_class=HTMLResponse)
@@ -152,34 +358,35 @@ def register(app, catalog, service, notifier, settings, limiter):
                     ("poster", "Плакат QR", "sec", p["status"] == "active"),
                     ("activate", "Включить", "", p["status"] != "active"),
                     ("hide", "Скрыть", "sec", p["status"] != "hidden"),
-                    ("real", "Отметить реальной", "sec", p["is_test"]),
+                    ("real", "Отметить реальной", "sec", p["is_test"] and a and not a["is_test"] and a["consent_at"]),
                     ("test", "Отметить тестовой", "sec", not p["is_test"]),
                 ] if show)
-            rows.append(f"""<tr><td><a href="/admin/probes/{esc(p["id"])}">{esc(title)}</a><br><span class="small muted">{esc(p["id"])} · {esc(p["source"])}</span></td>
-<td>{esc(a["name"] if a else p["adult_id"])}<br><span class="small">{"TG ✅" if a and a["telegram_chat_id"] else "TG —"}</span></td>
-<td><span class="tag {p["status"]}">{STATUS_RU[p["status"]]}</span> <span class="tag {"test" if p["is_test"] else "real"}">{"тест" if p["is_test"] else "реальная"}</span></td>
-<td>{load.get(p["id"], 0)} / {p["capacity"]}</td><td class="actions">{actions}</td></tr>""")
+            rows.append(f"""<article class="card"><h2><a href="/admin/probes/{esc(p["id"])}">{esc(title)}</a></h2>
+<p><span class="tag {p["status"]}">{STATUS_RU[p["status"]]}</span> <span class="tag {"test" if p["is_test"] else "real"}">{"тест" if p["is_test"] else "реальная"}</span> · занято {load.get(p["id"], 0)} из {p["capacity"]}</p>
+<p><a href="/admin/adults#{esc(p["adult_id"])}">{esc(a["name"] if a else p["adult_id"])}</a> · {"Telegram" if a and a["telegram_chat_id"] else "ручная пересылка"}</p>
+<p class="small muted">{esc(p["id"])} · {esc(p["source"])}</p>
+<div class="actions">{actions}</div></article>""")
         notice = ('<p class="err">Реальной может быть только проба реального взрослого, который дал согласие. '
                   'Сначала отметьте согласие в разделе «Взрослые».</p>' if err == "real" else "")
         body = f"""{nav()}<h1>Пробы</h1>{notice}<p><a class="btn" href="/admin/probes/new">+ Добавить пробу</a></p>
 <p class="small muted">Школьники видят только активные пробы. Реальная проба — взрослый согласился и подтверждён командой.</p>
-<div class="scroll"><table><tr><th>Проба</th><th>Взрослый</th><th>Статус</th><th>Занято мест</th><th>Действия</th></tr>{"".join(rows)}</table></div>"""
-        return page("Пробы", body, wide=True)
+<div class="probes">{"".join(rows)}</div>"""
+        return page("Пробы", body, wide=True, extra_css=ADMIN_STYLE)
 
     @app.post("/admin/probes/{probe_id}/action")
     async def probe_action(probe_id: str, request: Request):
         if (r := guard(request)):
             return r
         action = Form(await request.body()).get("action")
-        if action == "activate":
-            catalog.set_status(probe_id, "active")
-        elif action == "hide":
-            catalog.set_status(probe_id, "hidden")
-        elif action in ("real", "test"):
-            try:
+        try:
+            if action == "activate":
+                catalog.set_status(probe_id, "active")
+            elif action == "hide":
+                catalog.set_status(probe_id, "hidden")
+            elif action in ("real", "test"):
                 catalog.set_test(probe_id, action == "test")
-            except ProbeDataError:
-                return RedirectResponse("/admin/probes?err=real", status_code=303)
+        except ProbeDataError:
+            return RedirectResponse("/admin/probes?err=real", status_code=303)
         return RedirectResponse("/admin/probes", status_code=303)
 
     def probe_form(p: dict | None, error: str | None = None) -> str:
@@ -197,7 +404,15 @@ def register(app, catalog, service, notifier, settings, limiter):
                 for f in TEXT_FIELDS) + "</fieldset>"
         title = "Новая проба" if not p.get("id") else "Проба " + p["id"]
         no_adults = '<p class="note">Сначала добавьте взрослого в разделе «Взрослые».</p>' if not adults else ""
-        return page(title, f"""{nav()}<h1>{esc(title)}</h1>{f'<p class="err">{esc(error)}</p>' if error else ''}{no_adults}
+        review = ('<details class="card"><summary>Что проверить перед публикацией</summary>'
+                  '<ul><li>Название описывает действие и результат.</li>'
+                  '<li>Понятны 2–3 шага, итог и вопрос наставнику.</li>'
+                  '<li>Указаны роль взрослого, время с подготовкой и безопасные условия.</li>'
+                  '<li>В открытом тексте нет личных контактов и точного места встречи.</li></ul></details>')
+        if p.get("status") == "pending":
+            review += ('<aside class="note">Проверьте, что наставник дал согласие, не входит в команду и '
+                      'не приходится родственником участнику. Уточните условия, безопасность места и способ связи.</aside>')
+        return page(title, f"""{nav()}<h1>{esc(title)}</h1>{review}{f'<p class="err">{esc(error)}</p>' if error else ''}{no_adults}
 <form method="post" action="/admin/probes/save" class="card"><input type="hidden" name="id" value="{esc(p.get("id", ""))}">
 <label for="adult_id">Взрослый</label><select id="adult_id" name="adult_id">{options(adults, p.get("adult_id"))}</select>
 <div class="row"><div><label for="status">Статус</label><select id="status" name="status">{options(list(STATUS_RU.items()), p.get("status", "pending"))}</select></div>
@@ -245,32 +460,54 @@ def register(app, catalog, service, notifier, settings, limiter):
         return RedirectResponse("/admin/probes", status_code=303)
 
     # ---------- взрослые ----------
+    def telegram_panel(adult) -> str:
+        if not adult["consent_at"]:
+            return '<p class="muted">Для подключения нужно согласие наставника.</p>'
+        if adult["telegram_chat_id"]:
+            return ('<p class="ok">Telegram · ✅ подключён</p>'
+                    '<p class="small muted">Для смены чата очистите его номер и сохраните изменения. '
+                    'После этого появится новая одноразовая ссылка.</p>')
+        link = bot_link(adult["link_code"])
+        if not link:
+            return '<p class="note">Задайте TELEGRAM_BOT_USERNAME.</p>'
+        template = ("Сәлеметсіз бе! Оқушылардың өтінімдерін Telegram арқылы алу үшін сілтемені ашып, "
+                    "Start түймесін басыңыз. Бұл сілтемені ешкімге жібермеңіз."
+                    if adult["lang"] == "kk" else
+                    "Здравствуйте! Чтобы получать заявки школьников в Telegram, откройте ссылку и нажмите Start. "
+                    "Ссылка одноразовая, пожалуйста, никому её не пересылайте.")
+        return f"""<details><summary>Подключить Telegram</summary>
+<p class="small muted">Передайте ссылку только этому наставнику. Она действует один раз.</p>
+{copy_control(link, "Скопировать ссылку для подключения")}
+<p>Готовое приглашение</p>{copy_control(template + " " + link, "Скопировать приглашение")}</details>"""
+
     @app.get("/admin/adults", response_class=HTMLResponse)
     def adults_page(request: Request):
         if (r := guard(request)):
             return r
-        rows = ""
+        cards = []
         for a in catalog.list_adults():
-            link = bot_link(a["link_code"])
-            link_html = f'<a href="{esc(link)}">ссылка для Telegram</a>' if link else '<span class="muted">задайте TELEGRAM_BOT_USERNAME</span>'
-            rows += f"""<tr><td><form method="post" action="/admin/adults/save"><input type="hidden" name="id" value="{esc(a["id"])}">
-<input type="text" name="name" value="{esc(a["name"])}" maxlength="60" required>
-<input type="text" name="contact_note" value="{esc(a["contact_note"])}" placeholder="контакт для команды" maxlength="100">
-<div class="row"><select name="lang">{options([("ru", "русский"), ("kk", "қазақша")], a["lang"])}</select>
-<input type="text" name="telegram_chat_id" value="{esc(a["telegram_chat_id"])}" placeholder="Telegram chat_id" maxlength="30"></div>
+            cards.append(f"""<article class="card" id="{esc(a["id"])}">
+<h2>{esc(a["name"])} {"· тест" if a["is_test"] else ""}</h2>
+<p class="small muted">Проб: {a["probes"]} · {f'эстафета от: {esc(a["referred_by_name"])} · ' if a["referred_by_name"] else ''}пригласил коллег: {a["invited"]}</p>
+<p>{esc(a["contact_note"])}</p>{telegram_panel(a)}
+<details><summary>Изменить данные и согласие</summary>
+<form method="post" action="/admin/adults/save"><input type="hidden" name="id" value="{esc(a["id"])}">
+<div class="row"><label>Имя<input type="text" name="name" value="{esc(a["name"])}" maxlength="60" required></label>
+<label>Контакт для команды<input type="text" name="contact_note" value="{esc(a["contact_note"])}" maxlength="100"></label></div>
+<div class="row"><label>Язык<select name="lang">{options([("ru", "русский"), ("kk", "қазақша")], a["lang"])}</select></label>
+<label>Номер чата Telegram<input type="text" name="telegram_chat_id" value="{esc(a["telegram_chat_id"])}" maxlength="30"></label></div>
 <label class="check"><input type="checkbox" name="consent" value="1"{" checked" if a["consent_at"] else ""}> Согласие получено {esc((a["consent_at"] or "")[:10])}</label>
-<button class="btn s">Сохранить</button></form></td>
-<td>{"тест" if a["is_test"] else "реальный"}<br>проб: {a["probes"]}<br>
-{f'эстафета от: {esc(a["referred_by_name"])}<br>' if a["referred_by_name"] else ''}пригласил коллег: {a["invited"]}</td><td>{"✅ подключён" if a["telegram_chat_id"] else "—"}<br>{link_html}</td></tr>"""
+<p class="small muted">При отзыве согласия пробы будут скрыты, открытые заявки отменены, прежние подтверждения исключены из метрики.</p>
+<button class="btn s">Сохранить</button></form></details></article>""")
         body = f"""{nav()}<h1>Взрослые</h1>
-<p class="small muted">Данные взрослых видит только команда. Ссылку для Telegram отправьте взрослому: после нажатия «Start» запросы будут приходить ему автоматически.</p>
-<form method="post" action="/admin/adults/save" class="card"><h2 style="margin-top:0">Добавить взрослого</h2>
+<p class="small muted">Контакты видит только команда. До публикации проверьте согласие и убедитесь, что наставник не входит в команду и не приходится родственником участнику.</p>
+<details class="card"><summary>Добавить взрослого</summary>
+<form method="post" action="/admin/adults/save">
 <div class="row"><div>{field("name", "Как обращаться", required=True, maxlength=60)}</div><div>{field("contact_note", "Контакт для команды", maxlength=100)}</div></div>
 <label for="lang">Язык</label><select id="lang" name="lang">{options([("ru", "русский"), ("kk", "қазақша")], "ru")}</select>
 <label class="check"><input type="checkbox" name="consent" value="1"> Взрослый дал согласие на запросы от школьников</label>
-<button class="btn">Добавить</button></form>
-<div class="scroll"><table><tr><th>Взрослый</th><th>Тип</th><th>Telegram</th></tr>{rows}</table></div>"""
-        return page("Взрослые", body, wide=True)
+<button class="btn">Добавить</button></form></details>{"".join(cards)}{COPY_SCRIPT}"""
+        return page("Взрослые", body, wide=True, extra_css=ADMIN_STYLE)
 
     @app.post("/admin/adults/save")
     async def adult_save(request: Request):
@@ -288,47 +525,117 @@ def register(app, catalog, service, notifier, settings, limiter):
         return RedirectResponse("/admin/adults", status_code=303)
 
     # ---------- журнал контактов ----------
+    def contact_actions(c: dict) -> str:
+        cid = c["id"]
+        actions = ""
+        choices = [(key, EVENTS[key]) for key in TRANSITIONS.get(c["status"], {}) if key != "cancelled"]
+        if choices and c["nickname"] != "—":
+            actions += f"""<details><summary>Записать ответ наставника</summary>
+<form method="post" action="/admin/contacts/{cid}/status">
+<label>Ответ<select name="status" required>{options([("", "Выберите ответ")] + choices, "")}</select></label>
+<label>Доказательство <span class="hint">От 3 до 300 символов, без телефона, почты и ссылок.</span>
+<input name="note" placeholder="Скрин переписки от 13.12 у капитана" minlength="3" maxlength="300" required></label>
+<button class="btn s">Записать</button></form></details>"""
+        if not c["is_demo"] and not c["is_test_probe"]:
+            actions += f"""<details><summary>Отметить как демо</summary>
+<form method="post" action="/admin/contacts/{cid}/demo">
+<p class="note">Заявка останется в журнале и навсегда выйдет из метрики. Отменить пометку нельзя.</p>
+<label>Причина<input name="note" placeholder="Репетиция команды" minlength="3" maxlength="300" required></label>
+<button class="btn s danger">Исключить из метрики</button></form></details>"""
+        return actions
+
     @app.get("/admin/contacts", response_class=HTMLResponse)
     def contacts_page(request: Request, error: str = ""):
         if (r := guard(request)):
             return r
-        rows = ""
+        titles = {p["id"]: title_of(p) for p in catalog.list_all()}
+        adults = {a["id"]: a for a in catalog.list_adults()}
+        cards = []
         for c in service.admin_list():
-            events = "<br>".join(f'{esc(e["at"][:16].replace("T", " "))} {esc(e["status"])} ({esc(e["actor"])})'
-                                 + (f' — {esc(e["note"])}' if e["note"] else "") for e in c["events"])
-            manual = ""
-            if c["notify_channel"] == "manual" and c["status"] == "requested":
-                manual = (f'<details><summary>Переслать вручную</summary><textarea readonly>{esc(c["adult_message"])}</textarea>'
-                          f'</details>')
-            rows += f"""<tr><td>#{c["id"]}<br>{esc(c["created_at"][:16].replace("T", " "))}</td>
-<td>{esc(c["nickname"])}, {c["grade"]} кл.{" · демо" if c["is_demo"] else ""}</td>
-<td>{esc(c["probe_id"])}<br><span class="tag {"test" if c["is_test_probe"] else "real"}">{"тест" if c["is_test_probe"] else "реальная"}</span></td>
-<td><span class="tag {esc(c["status"])}">{esc(c["status"])}</span><br><span class="small">{esc(c["notify_channel"])}{" · QR" if c["source"] == "qr" else ""}</span>{manual}
-{f'<br><a class="small" href="{esc(c["passport_url"])}">паспорт ✓</a>' if c["passport_url"] else ''}</td>
-<td class="small">{events}</td>
-<td><form method="post" action="/admin/contacts/{c["id"]}/status">
-<select name="status">{options([("confirmed", "подтвердил"), ("declined", "отказал"), ("completed", "проба прошла"), ("not_completed", "не состоялась"), ("repeat_invited", "пригласил снова")], "confirmed")}</select>
-<input type="text" name="note" placeholder="доказательство: скрин 13.12…" maxlength="300" required>
-<button class="btn s">Записать</button></form></td></tr>"""
-        err = f'<p class="err">{esc(error)}</p>' if error else ""
+            history = []
+            for e in c["events"]:
+                note = "Согласие отозвано" if e["note"] == "consent_revoked" else esc(e["note"])
+                history.append(f'<li>{date_label(e["at"])} · {esc(EVENTS.get(e["status"], e["status"]))} '
+                               f'({esc(ACTORS.get(e["actor"], e["actor"]))}){" — " + note if note else ""}</li>')
+            manual = manual_form(c)
+            if manual:
+                sent = event(c, "forwarded")
+                badge = (f'<span class="tag">Переслано {date_label(sent["at"])}</span>' if sent else
+                         '<span class="tag" style="color:var(--danger)">Не переслано</span>')
+                manual = f'{badge}<details><summary>Переслать вручную</summary>{manual}</details>'
+            evidence = ""
+            confirmation = event(c, "confirmed")
+            if confirmation:
+                note = esc(confirmation["note"])
+                evidence = (f'<p><b>Доказательство</b> · {confirmation_source(c)} · '
+                            f'{date_label(confirmation["at"])}{" · " + note if note else ""}</p>')
+            channel = {"telegram": "Telegram", "manual": "Вручную"}.get(c["notify_channel"], "Проверить доставку")
+            kind = ("демо" if c["is_demo"] else "тест" if c["is_test_probe"] else
+                    "реальная" if real_contact(c, adults) else "вне метрики")
+            adult = adults.get(c["adult_id"])
+            cards.append(f"""<article class="card" id="contact-{c["id"]}">
+<h2>№{c["id"]} · {titles.get(c["probe_id"], esc(c["probe_id"]))}</h2>
+<p><span class="tag {esc(c["status"])}">{esc(EVENTS.get(c["status"], c["status"]))}</span>
+<span class="tag {"real" if kind == "реальная" else "test"}">{kind}</span> {channel}{" · QR" if c["source"] == "qr" else ""}</p>
+<p>{esc(c["nickname"])}, {c["grade"]} кл. · {date_label(c["created_at"])}</p>
+<p>Наставник · <a href="/admin/adults#{esc(c["adult_id"])}">{esc(adult["name"] if adult else c["adult_id"])}</a></p>
+{manual}{evidence}
+{f'<a href="{esc(c["passport_url"])}">Паспорт выдан</a>' if c["passport_url"] else ''}
+<details><summary>История заявки</summary><ol class="small history">{"".join(history)}</ol></details>
+{contact_actions(c)}</article>""")
+        errors = {"note": "Укажите от 3 до 300 символов без контактов и ссылок.",
+                  "status": "Действие недоступно. Проверьте текущий статус заявки."}
+        err = f'<p class="err" role="alert">{errors[error]}</p>' if error in errors else ""
         body = f"""{nav()}<h1>Журнал контактов</h1>{err}
-<p class="small muted">Если взрослый ответил не через ссылку (по телефону, в мессенджере), запишите статус и доказательство — без доказательства контакт не засчитывается. <a href="/api/admin/contacts.csv">CSV</a></p>
-<div class="scroll"><table><tr><th>№</th><th>Школьник</th><th>Проба</th><th>Статус</th><th>История</th><th>Записать вручную</th></tr>{rows}</table></div>"""
-        return page("Журнал", body, wide=True)
+<p class="small muted">Время Уральска, UTC+5. Скриншоты храните отдельно. Перед показом закройте имена и номера.</p>
+<p><a href="/admin/jury">Для жюри</a> · <a href="/api/admin/contacts.csv">Полный CSV для команды</a></p>
+{"".join(cards) or '<p class="card">Заявок пока нет.</p>'}{COPY_SCRIPT}"""
+        return page("Журнал", body, wide=True, extra_css=ADMIN_STYLE)
+
+    def invalid_note():
+        return RedirectResponse("/admin/contacts?error=note", status_code=303)
+
+    def changed():
+        return RedirectResponse("/admin/contacts?error=status", status_code=303)
 
     @app.post("/admin/contacts/{contact_id}/status")
     async def contact_status(contact_id: int, request: Request):
         if (r := guard(request)):
             return r
         f = Form(await request.body())
-        note = f.get("note", maxlen=300)
-        if len(note) < 3:
-            return RedirectResponse("/admin/contacts?error=Нужно доказательство (минимум 3 символа)", status_code=303)
-        row = service.by_id(contact_id)
+        note = f.get("note")
+        if not valid_note(note):
+            return invalid_note()
         try:
-            service.transition(row, f.get("status"), "admin", note=note)
+            service.transition(service.by_id(contact_id), f.get("status"), "admin", note=note)
         except ContactError:
-            return RedirectResponse("/admin/contacts?error=Такой переход статуса невозможен", status_code=303)
-        return RedirectResponse("/admin/contacts", status_code=303)
+            return changed()
+        return RedirectResponse(f"/admin/contacts#contact-{contact_id}", status_code=303)
+
+    @app.post("/admin/contacts/{contact_id}/forwarded")
+    async def forwarded(contact_id: int, request: Request):
+        if (r := guard(request)):
+            return r
+        note = Form(await request.body()).get("note")
+        if note and not valid_note(note):
+            return invalid_note()
+        try:
+            service.mark_forwarded(contact_id, note or None)
+        except ContactError:
+            return changed()
+        return RedirectResponse(f"/admin/contacts#contact-{contact_id}", status_code=303)
+
+    @app.post("/admin/contacts/{contact_id}/demo")
+    async def mark_demo(contact_id: int, request: Request):
+        if (r := guard(request)):
+            return r
+        note = Form(await request.body()).get("note")
+        if not valid_note(note):
+            return invalid_note()
+        try:
+            service.mark_demo(contact_id, note)
+        except ContactError:
+            return changed()
+        return RedirectResponse(f"/admin/contacts#contact-{contact_id}", status_code=303)
 
     return is_admin

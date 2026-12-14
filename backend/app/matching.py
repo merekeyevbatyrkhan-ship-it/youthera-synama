@@ -112,6 +112,13 @@ def match(probes: list[dict], q: MatchQuery, load: dict[str, int], limit: int = 
     # при равенстве — короче, потом id. Так реальная проба не вытесняется тремя тестовыми.
     scored.sort(key=lambda r: (r["match"] != "primary", r["probe"]["is_test"], -r["score"],
                                r["probe"]["duration_hours"], r["probe"]["id"]))
+    # Внутри одного уровня соответствия и достоверности сначала показываем разных наставников.
+    seen = set()
+    for item in scored:
+        key = (item["match"], item["probe"]["is_test"], item["probe"]["adult_id"])
+        item["repeated"] = key in seen
+        seen.add(key)
+    scored.sort(key=lambda r: (r["match"] != "primary", r["probe"]["is_test"], r["repeated"]))
     return scored[:limit]
 
 

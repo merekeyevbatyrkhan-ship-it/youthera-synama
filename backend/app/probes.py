@@ -5,6 +5,7 @@
   interests, format, duration_hours, min_grade, max_grade, capacity, district, skills,
   ru {title, what_to_do, success, question, adult_role, org, where}, kk {...}
 """
+import hashlib
 import json
 import secrets
 from pathlib import Path
@@ -46,16 +47,28 @@ def validate_probe(p: dict) -> None:
         raise ProbeDataError(f"probe {pid}: нужны тексты {REQUIRED_TEXT} хотя бы на одном языке")
 
 
+def revision(p: dict) -> str:
+    """Версия предложения для проверки перед записью. Адрес и контакты в хеш не входят."""
+    data = {k: p.get(k) for k in ("id", "adult_id", "is_test", "format", "duration_hours", "district",
+                                  "min_grade", "max_grade")}
+    for lang in ("ru", "kk"):
+        data[lang] = {k: v for k, v in (p.get(lang) or {}).items() if k in TEXT_FIELDS and k != "where"}
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:20]
+
+
 def localize(p: dict, lang: str, include_where: bool = True) -> dict:
     """Публичная карточка пробы. Приватное (контакты взрослого) сюда не попадает."""
     lang = norm_lang(lang)
     other = "kk" if lang == "ru" else "ru"
 
-    def text(f):
-        return (p.get(lang) or {}).get(f) or (p.get(other) or {}).get(f) or ""
+    # Метка нужна и для неполного перевода. Приватное место не учитываем, пока оно скрыто.
+    current, fallback = p.get(lang) or {}, p.get(other) or {}
+    fields = [f for f in TEXT_FIELDS if include_where or f != "where"]
+    needs_fallback = any(not current.get(f) and fallback.get(f) for f in fields)
 
     card = {
         "id": p["id"],
+        "revision": revision(p),
         "interests": p["interests"],
         "format": p["format"],
         "format_label": t(lang, f"format.{p['format']}"),
@@ -67,10 +80,9 @@ def localize(p: dict, lang: str, include_where: bool = True) -> dict:
         "district_label": t(lang, f"district.{p['district']}"),
         "adult_lang": p["adult_lang"],
         "is_test": p["is_test"],
-        **{f: text(f) for f in TEXT_FIELDS if f != "where"},
+        "fallback_lang": other if needs_fallback else None,
+        **{f: current.get(f) or fallback.get(f) or "" for f in fields},
     }
-    if include_where:
-        card["where"] = text("where")
     return card
 
 
@@ -122,20 +134,40 @@ class Catalog:
     def update_adult(self, adult_id: str, name: str, lang: str, contact_note: str | None,
                      chat_id: str | None, consent: bool) -> None:
         with self.db.connect() as c:
-            c.execute("UPDATE adults SET name = ?, lang = ?, contact_note = ?, telegram_chat_id = ?, "
+            # После отключения или отзыва согласия прежняя ссылка не должна привязать чужой чат.
+            c.execute("UPDATE adults SET name = ?, lang = ?, contact_note = ?, "
+                      "link_code = CASE WHEN COALESCE(telegram_chat_id, '') <> ? OR ? = 0 "
+                      "THEN ? ELSE link_code END, "
+                      "telegram_chat_id = ?, "
                       "consent_at = CASE WHEN ? = 1 THEN COALESCE(consent_at, ?) ELSE NULL END WHERE id = ?",
-                      (name.strip(), norm_lang(lang), contact_note or None, chat_id or None, int(consent),
-                       now_iso(), adult_id))
+                      (name.strip(), norm_lang(lang), contact_note or None, chat_id or "", int(consent),
+                       secrets.token_urlsafe(12), chat_id or None, int(consent), now_iso(), adult_id))
             if not consent:  # согласие отозвано — его пробы больше не принимают заявки
                 c.execute("UPDATE probes SET status = 'hidden', updated_at = ? "
-                          "WHERE adult_id = ? AND status = 'active' AND is_test = 0", (now_iso(), adult_id))
+                          "WHERE adult_id = ? AND status = 'active'", (now_iso(), adult_id))
+                # Не оставляем в карточках приглашения на встречи, которые больше не подтверждены.
+                ts = now_iso()
+                closed = c.execute("UPDATE contacts SET status = 'cancelled', adult_reply = NULL, updated_at = ? "
+                                   "WHERE adult_id = ? AND status IN ('requested','confirmed') RETURNING id",
+                                   (ts, adult_id)).fetchall()
+                for row in closed:
+                    c.execute("INSERT INTO contact_events(contact_id, status, actor, note, at) "
+                              "VALUES (?, 'cancelled', 'system', 'consent_revoked', ?)", (row["id"], ts))
 
     def link_telegram(self, code: str, chat_id: str):
-        adult = self.adult_by_link_code(code)
-        if adult:
-            with self.db.connect() as c:
-                c.execute("UPDATE adults SET telegram_chat_id = ? WHERE id = ?", (str(chat_id), adult["id"]))
-        return adult
+        """Принимаем код ровно один раз, даже при одновременных нажатиях Start."""
+        with self.db.connect() as c:
+            linked = c.execute(
+                "UPDATE adults SET telegram_chat_id = ?, link_code = ? "
+                "WHERE link_code = ? AND telegram_chat_id IS NULL AND consent_at IS NOT NULL RETURNING *",
+                (str(chat_id), secrets.token_urlsafe(12), code)).fetchone()
+            if linked:
+                return linked, "linked"
+            adult = c.execute("SELECT * FROM adults WHERE link_code = ? AND consent_at IS NOT NULL",
+                              (code,)).fetchone()
+            if not adult:
+                return None, "unknown"
+            return adult, "already" if adult["telegram_chat_id"] == str(chat_id) else "conflict"
 
     # ---------- пробы ----------
     def _row_to_probe(self, row) -> dict:
@@ -162,6 +194,14 @@ class Catalog:
     def get(self, probe_id: str) -> dict | None:
         with self.db.connect() as c:
             row = c.execute(self._SELECT + " WHERE p.id = ?", (probe_id,)).fetchone()
+        return self._row_to_probe(row) if row else None
+
+    def for_booking(self, c, probe_id: str) -> dict | None:
+        """Проверка места и создание заявки должны идти в одной транзакции."""
+        if c.kind == "sqlite":
+            c.execute("BEGIN IMMEDIATE")
+        lock = " FOR UPDATE" if c.kind == "postgres" else ""
+        row = c.execute(self._SELECT + " WHERE p.id = ?" + lock, (probe_id,)).fetchone()
         return self._row_to_probe(row) if row else None
 
     def all(self) -> list[dict]:
@@ -203,6 +243,12 @@ class Catalog:
     def set_status(self, probe_id: str, status: str) -> None:
         if status not in STATUSES:
             raise ProbeDataError("неверный статус")
+        if status == "active":
+            probe = self.get(probe_id)
+            if not probe:
+                raise ProbeDataError("проба не найдена")
+            if not probe["is_test"]:
+                self._check_real(probe["adult_id"])
         with self.db.connect() as c:
             c.execute("UPDATE probes SET status = ?, updated_at = ? WHERE id = ?", (status, now_iso(), probe_id))
 

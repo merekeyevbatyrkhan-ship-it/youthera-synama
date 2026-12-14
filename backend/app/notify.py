@@ -18,10 +18,12 @@ def telegram_call(bot_token: str, method: str, payload: dict) -> dict | None:
         f"https://api.telegram.org/bot{bot_token}/{method}",
         data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        timeout = payload.get("timeout", 0) + 8 if method == "getUpdates" else 8
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())
     except Exception as exc:  # сеть, неверный chat_id и т.п. — не роняем заявку
-        log.warning("telegram %s failed: %s", method, exc)
+        # Текст сетевой ошибки может содержать URL с токеном.
+        log.warning("telegram %s failed: %s", method, type(exc).__name__)
         return None
 
 
@@ -42,17 +44,20 @@ class Notifier:
         self.sender = sender
 
     def send(self, chat_id: str, text: str, button: tuple[str, str] | None = None) -> bool:
-        return self.sender(self.bot_token, chat_id, text, button)
+        if not self.bot_token or not chat_id:
+            return False
+        try:
+            return self.sender(self.bot_token, chat_id, text, button)
+        except Exception as exc:
+            log.warning("telegram delivery failed: %s", type(exc).__name__)
+            return False
 
     def notify_adult(self, adult, message: str, team_message: str, button: tuple[str, str] | None = None) -> str:
-        """Возвращает канал: 'telegram' (ушло взрослому) или 'manual' (переслать вручную)."""
+        """telegram — отправлено наставнику, manual — команде, unavailable — оба канала недоступны."""
         chat_id = adult["telegram_chat_id"] if adult else None
         if chat_id and self.send(chat_id, message, button):
             return "telegram"
-        if self.team_chat_id:
-            self.send(self.team_chat_id, team_message)
-        return "manual"
+        return "manual" if self.notify_team(team_message) else "unavailable"
 
-    def notify_team(self, text: str) -> None:
-        if self.team_chat_id:
-            self.send(self.team_chat_id, text)
+    def notify_team(self, text: str) -> bool:
+        return self.send(self.team_chat_id, text)
