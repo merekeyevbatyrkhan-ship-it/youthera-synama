@@ -1,51 +1,40 @@
-/* Service worker: оболочка приложения работает без интернета,
- * последние ответы API (пробы, статус заявки) доступны офлайн.
- * При изменении файлов фронтенда увеличьте VERSION. */
-var VERSION = "synama-v6";
-var SHELL = ["./", "index.html", "app.js", "styles.css", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png"];
+/* Оболочка обновляется целиком. Ответы с личными ссылками никогда не попадают в Cache Storage. */
+var VERSION = "synama-v7-65ab924c75";
+var SHELL = ["./", "index.html", "app.js", "tokens.css", "styles.css", "manifest.json",
+             "icon.svg", "icon-192.png", "icon-512.png", "oral.svg", "hands.svg", "tech.svg", "people.svg"];
 
-self.addEventListener("install", function (e) {
-  e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));
+self.addEventListener("install", e => {
+  e.waitUntil(caches.open(VERSION).then(cache => cache.addAll(
+    SHELL.map(file => new Request(file, {cache:"reload"}))
+  )).then(() => self.skipWaiting()));
 });
-
-self.addEventListener("activate", function (e) {
-  e.waitUntil(caches.keys().then(function (keys) {
-    return Promise.all(keys.filter(function (k) { return k !== VERSION; }).map(function (k) { return caches.delete(k); }));
-  }).then(function () { return self.clients.claim(); }));
+self.addEventListener("activate", e => {
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys
+    .filter(key => key.startsWith("synama-") && key !== VERSION)
+    .map(key => caches.delete(key)))).then(() => self.clients.claim()));
 });
-
-self.addEventListener("fetch", function (e) {
-  var req = e.request;
-  var url = new URL(req.url);
-  if (req.method !== "GET" || url.origin !== location.origin) return;
-  // Страницы взрослых, анкета партнёра и админка — только из сети (не кэшируем приватные данные).
-  var p = url.pathname;
-  if (p.indexOf("/a/") === 0 || p.indexOf("/admin") === 0 || p.indexOf("/api/admin") === 0 || p.indexOf("/partner") === 0 ||
-      p.indexOf("/v/") === 0 || p.indexOf("/poster") === 0 || p.indexOf("/docs") === 0) return;
-
-  if (url.pathname.indexOf("/api/") === 0) {
-    // Сначала сеть (свежий статус), при обрыве — последняя сохранённая версия.
-    e.respondWith(fetch(req).then(function (res) {
-      if (res.ok) { var copy = res.clone(); caches.open(VERSION).then(function (c) { c.put(req, copy); }); }
-      return res;
-    }).catch(function () {
-      return caches.match(req).then(function (hit) {
-        if (!hit) return new Response(JSON.stringify({ error: "network" }), { status: 503, headers: { "Content-Type": "application/json" } });
-        // Помечаем, что ответ из кэша, — приложение покажет «нет интернета».
-        var headers = new Headers(hit.headers);
-        headers.set("X-Synama-Offline", "1");
-        return hit.blob().then(function (body) { return new Response(body, { status: hit.status, headers: headers }); });
-      });
-    }));
-    return;
+async function catalog(request) {
+  const cache = await caches.open(VERSION);
+  try {
+    const res = await fetch(request);
+    if (res.status === 404 || res.status === 410) await cache.delete(request);
+    if (res.ok) {
+      try { await cache.put(request,res.clone()); } catch (_) {}
+    }
+    return res;
+  } catch (_) {
+    const saved = await cache.match(request);
+    const text = saved ? await saved.text() : '{"error":"network"}';
+    return new Response(text, {status:saved ? 200 : 503,
+      headers:{"Content-Type":"application/json", "X-Synama-Offline":"1"}});
   }
-
-  // Оболочка: из кэша мгновенно, в фоне обновляем.
-  e.respondWith(caches.match(req, { ignoreSearch: true }).then(function (hit) {
-    var net = fetch(req).then(function (res) {
-      if (res.ok) { var copy = res.clone(); caches.open(VERSION).then(function (c) { c.put(req, copy); }); }
-      return res;
-    }).catch(function () { return hit || caches.match("index.html"); });
-    return hit || net;
-  }));
+}
+self.addEventListener("fetch", e => {
+  const req = e.request, url = new URL(req.url), path = url.pathname;
+  if (req.method !== "GET" || url.origin !== self.location.origin || path.startsWith("/api/contacts/")) return;
+  if (path === "/api/meta" || path === "/api/probes" || path.startsWith("/api/probes/")) {
+    e.respondWith(catalog(req));
+  } else if (path === "/" || SHELL.includes(path.slice(1))) {
+    e.respondWith(caches.open(VERSION).then(cache => cache.match(req,{ignoreSearch:true})).then(hit => hit || fetch(req)));
+  }
 });

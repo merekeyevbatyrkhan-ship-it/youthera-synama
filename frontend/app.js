@@ -1,597 +1,852 @@
-/* Сынама — фронтенд без фреймворков: один файл, ~20 КБ, работает на недорогом Android.
- *
- * Экраны (адрес после #):
- *   #/              — выбор интереса, класса и времени (первая польза без регистрации)
- *   #/results       — 3 подобранные пробы с объяснением «почему»
- *   #/request/:id   — запрос взрослому: только ник и класс (…/qr — пришёл по QR-плакату)
- *   #/card/:token   — статус, что делать, ответ взрослого, «получилось?»
- *   #/mine          — мои пробы (хранятся только на этом телефоне)
+/* Сынама. Один скрипт без сборщика. В hash лежит маршрут, а не адрес сервера.
+ * #/ → #/results → #/request/:id[/qr] → #/card/:token. Список на устройстве в #/mine.
+ * Перевод KK требует вычитки носителем перед публикацией.
  */
 "use strict";
 
 var API = window.SYNAMA_API || "";
 var STORE_KEY = "synama.v1";
-
-// ---------- тексты ----------
 var I18N = {
   ru: {
-    lang_switch: "Қазақша",
-    city: "Уральск",
-    tagline: "Попробуй профессию у взрослого из своего города",
-    lead: "Выбери, что интересно, — подберём короткую пробу и отправим запрос взрослому. Без регистрации.",
-    q_interest: "Что тебе интересно попробовать?",
+    home: "Подбор",
+    mine: "Мои пробы",
+    mentor: "Стать наставником",
+    how: "Как это работает?",
+    privacy: "О личных данных",
+    language: "Язык",
+    install: "Установить",
+    ios: "Чтобы вернуться, выбери в Safari «Поделиться» → «На экран Домой».",
+    title: "Попробуй профессию",
+    city: "в Уральске",
+    lead: "Выбери занятие на пару часов и отправь запрос местному наставнику. Без регистрации.",
+    q_interest: "Что тебе интересно?",
+    hands: "Своими руками",
+    tech: "Техника и IT",
+    people: "Общение",
+    hands_eg: "Кулинария, ремонт, мастерские",
+    tech_eg: "Сайты, данные, технологии",
+    people_eg: "Медицина, сервис, события",
     grade: "Твой класс",
     time: "Сколько времени есть?",
-    time_1: "До 1 часа", time_3: "До 3 часов", time_any: "Неважно",
+    hour: "До 1 часа",
+    three: "До 3 часов",
+    any: "Неважно",
     find: "Подобрать пробы",
-    need_interest: "Выбери, что тебе интересно.",
+    need_interest: "Выбери интересное тебе занятие.",
     need_grade: "Выбери свой класс.",
-    test_data: "Сейчас в базе тестовые пробы для демонстрации. Реальные пробы появятся после согласия взрослых.",
-    results_title: "Пробы для тебя",
-    results_sub: "Подобрали по твоему выбору. Сверху — самые подходящие.",
-    alt_label: "Тоже может подойти",
-    empty: "Подходящих проб сейчас нет. Попробуй другой интерес или больше времени.",
+    examples: "Пока только тестовые пробы.",
+    mixed: "В подборке есть тестовые примеры.",
+    intro: "Как устроены пробы",
+    details: "Подробнее",
+    results: "Пробы для тебя",
+    alt: "Ещё варианты",
+    elsewhere: "Есть наставник в другом направлении",
+    empty: "По этим условиям свободных проб пока нет. Попробуй другое направление или увеличь время.",
+    invite: "Знаешь, кто мог бы провести пробу? Отправь ссылку на анкету наставника.",
+    share: "Поделиться",
     change: "Изменить выбор",
+    back: "Назад",
     want: "Хочу попробовать",
-    test_badge: "тестовая",
-    what: "Что сделать", success: "Что считается успехом", question: "Вопрос, который стоит задать",
-    who: "Кто взрослый", where: "Где и когда", adult_reply: "Ответ взрослого",
-    request_title: "Запрос взрослому",
-    request_sub: "Мы отправим взрослому короткое сообщение с твоим ником и классом. Он подтвердит или откажется.",
-    nick: "Как тебя назвать?",
-    nick_hint: "Имя или ник. Не пиши телефон, фамилию и адрес.",
-    send: "Отправить запрос", sending: "Отправляем…",
-    sent: "Запрос отправлен взрослому! Ответ появится здесь.",
-    sent_manual: "Заявка принята. Команда «Сынамы» передаст её взрослому — ответ появится здесь.",
-    nav_home: "Подбор", nav_mine: "Мои пробы",
-    mine_title: "Мои пробы",
+    test: "Тестовая проба",
+    real: "Наставник подтвердил участие",
+    fallback: "Описание на казахском",
+    why: "Почему тебе подходит",
+    what: "Что сделать",
+    success: "Как понять, что получилось",
+    question: "Что спросить у наставника",
+    where: "Когда и где",
+    map: "Найти адрес в 2ГИС",
+    parents: "Поделиться с родителями",
+    request: "Запрос наставнику",
+    demo: "Это пример. Запрос сохранится в системе, но настоящей встречи не будет.",
+    from_qr: "Ты нашёл пробу по плакату организации",
+    nick: "Как к тебе обращаться?",
+    nick_hint: "Имя или ник, от 2 до 30 символов. Без фамилии, телефона, адреса и ссылок.",
+    placeholder: "Например, Айдос",
+    disclosure: "Команда и наставник увидят ник и класс. Если устройство общее, убери карточку после отправки.",
+    send: "Отправить запрос",
+    demo_send: "Отправить тестовый запрос",
+    sending: "Отправляем…",
+    loading: "Загрузка…",
+    active: "Активные",
+    history: "История",
+    all: "Все",
     mine_empty: "Здесь появятся пробы, на которые ты отправишь запрос.",
-    passport_title: "Паспорт проб",
-    passport_note: "Каждая пройденная проба, подтверждённая наставником, — запись с QR-кодом. Покажи её в школе, колледже или родителям.",
-    passport_open: "Открыть запись с QR",
-    passport_by_adult: "Подтвердил наставник",
-    passport_by_student: "Встречу подтвердил наставник",
-    adult_feedback: "Отзыв наставника",
-    from_qr: "Ты открыл пробу по QR-плакату организации.",
-    mine_note: "Список хранится только на этом телефоне.",
+    mine_note: "Список сохраняется в этом браузере. При очистке данных или смене телефона он пропадёт.",
+    new: "Новое",
+    opened_demo: "Тестовая встреча подтверждена. Открыть пробу",
+    none: "Здесь пока нет проб.",
+    opened: "Наставник подтвердил встречу! Открыть пробу",
     refresh: "Обновить статус",
-    offline: "Нет интернета — показана сохранённая версия.",
-    cancel: "Отменить запрос", cancel_confirm: "Точно отменить запрос?",
-    waiting: "Обычно взрослые отвечают в течение дня. Загляни сюда позже.",
-    waiting_manual: "Взрослый пока не подключил Telegram, поэтому заявку ему передаёт команда. Обычно это занимает до суток.",
-    result_q: "Получилось пройти пробу?",
-    yes: "Да", no: "Нет",
-    liked_q: "Понравилось направление?",
-    liked_yes: "Да, хочу ещё", liked_no: "Не моё",
+    offline: "Нет связи. Сохранённые данные могут устареть.",
+    cancel: "Отменить запрос",
+    cannot: "Не смогу прийти",
+    cancel_confirm: "Отменить запрос? Чтобы попробовать снова, понадобится новая заявка.",
+    meeting_confirm: "Наставник ждёт тебя. Отменить встречу и освободить место?",
+    check: "Проверь ответ вечером или завтра в разделе «Мои пробы» на этом устройстве. Дождись подтверждения перед встречей.",
+    manual: "Команда «Сынамы» передаст запрос наставнику.",
+    unavailable: "Команда видит запрос в журнале. Доставка наставнику пока не подтверждена.",
+    remind: "Напомнить завтра в 18:00",
+    event: "Проверить ответ в Сынаме",
+    private: "Ссылка открывает твою заявку. Никому её не пересылай и не добавляй в общий календарь.",
+    copy: "Скопировать личную ссылку",
+    copied: "Скопировано",
+    manual_copy: "Скопируй текст",
+    storage: "Браузер не сохраняет данные. Скопируй личную ссылку, чтобы вернуться.",
+    passport: "Паспорт проб",
+    passport_open: "Показать QR",
+    verified: "Прохождение подтвердил наставник",
+    self: "Прохождение отмечено только школьником",
+    comment: "Отзыв наставника",
+    after: "Отметь после пробы",
+    result: "Получилось пройти пробу?",
+    yes: "Да",
+    no: "Нет",
+    liked: "Понравилось направление?",
+    again: "Да, хочу ещё",
+    other: "Не моё",
     feedback: "Пара слов о пробе",
-    feedback_hint: "Необязательно. Без телефонов и ссылок.",
+    optional: "Необязательно. Без телефонов и ссылок.",
     save: "Сохранить",
-    saved: "Спасибо! Вот что можно попробовать дальше.",
-    next_title: "Что попробовать дальше",
+    saved: "Ответ сохранён",
+    next: "Что попробовать дальше",
     another: "Подобрать другую пробу",
-    erase: "Удалить мои данные",
-    erase_confirm: "Удалить ник и отзыв с сервера? Это нельзя отменить.",
-    erased: "Данные удалены.",
-    install: "Установить",
-    grade_suffix: "класс",
-    not_found: "Проба не найдена.",
-    err: {
-      probe_full: "На эту пробу уже нет мест — выбери другую.",
-      grade_not_allowed: "Эта проба не для твоего класса.",
-      no_personal_data: "Не пиши телефон, почту или ссылки — это небезопасно.",
-      too_many_requests: "Слишком много запросов с этой сети. Подожди 10 минут.",
-      probe_busy: "На эту пробу сейчас много запросов. Попробуй через час или выбери другую.",
-      transition_not_allowed: "Это действие сейчас недоступно — обнови статус.",
-      contact_not_found: "Запрос не найден.",
-      probe_not_found: "Проба не найдена.",
-      validation: "Проверь поле: ник от 2 до 30 символов.",
-      network: "Нет связи с сервером. Проверь интернет.",
-      generic: "Что-то пошло не так. Попробуй ещё раз."
-    }
+    forget: "Убрать с устройства",
+    forget_confirm: "Убрать пробу с этого устройства? Запрос останется на сервере. Для доступа сохрани личную ссылку.",
+    erase: "Удалить данные этой пробы",
+    erase_all: "Удалить данные всех проб",
+    erase_confirm: "Отменить активную встречу, удалить ник, ответы и паспорт на сервере и этом устройстве? Вернуть их не получится.",
+    all_confirm: "Удалить все заявки из этого списка на телефоне и сервере? Активные встречи отменятся. Отменить удаление нельзя.",
+    failed: "Не все данные удалены с сервера. Проверь интернет и повтори удаление для оставшихся проб.",
+    erased: "Данные этой пробы удалены.",
+    step_one: "Выбери занятие, класс и время. Узнай, что сможешь сделать за одну короткую пробу в Уральске.",
+    step_two: "Отправь запрос с ником. Наставник сможет подтвердить встречу и указать место и время. Проверь ответ в «Моих пробах».",
+    step_three: "Обсуди встречу с родителями. Встречайся днём в организации или по видео. После пробы отметь результат и получи новую подборку.",
+    examples_note: "Тестовые карточки показывают, как устроен сервис. В них нет записи к реальному наставнику.",
+    privacy_note: "Сервер хранит ник, класс, язык, пробу, статус и ответы. Для передачи запроса команда может использовать Telegram. Не сообщай фамилию, адрес и контакты.",
+    privacy_erase: "В карточке можно убрать запись с телефона или удалить личные данные и на сервере. Обезличенная статистика останется. Уже пересланные сообщения и сохранённые копии у других людей сайт удалить не может.",
+    privacy_share: "По личной ссылке можно изменить заявку. Ссылка паспорта доступна каждому, кому ты её покажешь. Карты получают адрес только при нажатии на кнопку поиска.",
+    probe_changed: "Условия изменились. Обнови карточку и проверь их перед отправкой.",
+    probe_full: "На эту пробу уже нет мест. Посмотри другие варианты.",
+    grade_not_allowed: "Эта проба для других классов.",
+    no_personal_data: "Убери телефон, почту или ссылку. Наставнику они не нужны.",
+    too_many_requests: "Слишком много запросов с этой сети. Подожди 10 минут.",
+    probe_busy: "Много запросов. Попробуй через час или выбери другую пробу.",
+    transition_not_allowed: "Это действие сейчас недоступно. Обнови статус.",
+    contact_not_found: "Запрос не найден.",
+    probe_not_found: "Проба недоступна. Выбери другую.",
+    validation: "Укажи имя или ник от 2 до 30 символов.",
+    network: "Нет связи с сервером. Проверь интернет и повтори попытку.",
+    generic: "Не получилось. Попробуй ещё раз."
   },
   kk: {
-    lang_switch: "Русский",
-    city: "Орал",
-    tagline: "Мамандықты өз қалаңдағы ересекпен бірге байқап көр",
-    lead: "Не қызық екенін таңда — қысқа сынама іріктеп, ересекке сұраныс жібереміз. Тіркелусіз.",
-    q_interest: "Не істеп көргің келеді?",
+    home: "Таңдау",
+    mine: "Сынамаларым",
+    mentor: "Тәлімгер болу",
+    how: "Бұл қалай жұмыс істейді?",
+    privacy: "Жеке деректер туралы",
+    language: "Тіл",
+    install: "Орнату",
+    ios: "Қайта кіру үшін Safari-де «Бөлісу» → «Басты экранға қосу» тармағын таңда.",
+    title: "Мамандықты сынап көр",
+    city: "Оралда",
+    lead: "Бірнеше сағатқа іс таңдап, жергілікті тәлімгерге сұраныс жібер. Тіркелудің қажеті жоқ.",
+    q_interest: "Саған не қызық?",
+    hands: "Қолөнер",
+    tech: "Техника мен IT",
+    people: "Қарым-қатынас",
+    hands_eg: "Аспаздық, жөндеу, шеберхана",
+    tech_eg: "Сайттар, деректер, технологиялар",
+    people_eg: "Медицина, қызмет, іс-шаралар",
     grade: "Сыныбың",
     time: "Қанша уақытың бар?",
-    time_1: "1 сағатқа дейін", time_3: "3 сағатқа дейін", time_any: "Маңызды емес",
-    find: "Сынама іріктеу",
-    need_interest: "Саған не қызық екенін таңда.",
+    hour: "1 сағатқа дейін",
+    three: "3 сағатқа дейін",
+    any: "Бәрібір",
+    find: "Сынамаларды табу",
+    need_interest: "Қызыққан ісіңді таңда.",
     need_grade: "Сыныбыңды таңда.",
-    test_data: "Қазір базада көрсетуге арналған сынақ сынамалар бар. Нақты сынамалар ересектер келіскен соң қосылады.",
-    results_title: "Саған арналған сынамалар",
-    results_sub: "Таңдауың бойынша іріктедік. Ең сәйкестері жоғарыда.",
-    alt_label: "Бұл да сай келуі мүмкін",
-    empty: "Қазір сай сынама жоқ. Басқа қызығушылықты не көбірек уақытты таңдап көр.",
+    examples: "Әзірге тек сынақ мысалдары бар.",
+    mixed: "Тізімде сынақ мысалдары бар.",
+    intro: "Сынамалар туралы",
+    details: "Толығырақ",
+    results: "Саған арналған сынамалар",
+    alt: "Басқа нұсқалар",
+    elsewhere: "Басқа бағытта тәлімгер бар",
+    empty: "Осы шарттарға сай бос орын жоқ. Басқа бағыт таңда немесе уақытты ұзарт.",
+    invite: "Сынама өткізе алатын адамды білесің бе? Тәлімгер сауалнамасының сілтемесін жібер.",
+    share: "Бөлісу",
     change: "Таңдауды өзгерту",
-    want: "Байқап көргім келеді",
-    test_badge: "сынақ",
-    what: "Не істеу керек", success: "Сәттілік неде", question: "Қоюға тұрарлық сұрақ",
-    who: "Ересек кім", where: "Қайда және қашан", adult_reply: "Ересектің жауабы",
-    request_title: "Ересекке сұраныс",
-    request_sub: "Ересекке лақап атың мен сыныбың жазылған қысқа хабарлама жібереміз. Ол растайды немесе бас тартады.",
-    nick: "Сені қалай атайық?",
-    nick_hint: "Атың немесе лақап атың. Телефон, тегің мен мекенжайыңды жазба.",
-    send: "Сұраныс жіберу", sending: "Жіберілуде…",
-    sent: "Сұраныс ересекке жіберілді! Жауабы осында шығады.",
-    sent_manual: "Өтінім қабылданды. «Сынама» командасы оны ересекке жеткізеді — жауабы осында шығады.",
-    nav_home: "Іріктеу", nav_mine: "Сынамаларым",
-    mine_title: "Менің сынамаларым",
-    mine_empty: "Сұраныс жіберген сынамаларың осында көрінеді.",
-    passport_title: "Сынамалар паспорты",
-    passport_note: "Тәлімгер растаған әр өткен сынама — QR-коды бар жазба. Оны мектепте, колледжде немесе ата-анаңа көрсет.",
-    passport_open: "QR-коды бар жазбаны ашу",
-    passport_by_adult: "Тәлімгер растады",
-    passport_by_student: "Кездесуді тәлімгер растады",
-    adult_feedback: "Тәлімгердің пікірі",
-    from_qr: "Сен сынаманы ұйымның QR-плакаты арқылы аштың.",
-    mine_note: "Тізім тек осы телефонда сақталады.",
-    refresh: "Мәртебені жаңарту",
-    offline: "Интернет жоқ — сақталған нұсқа көрсетілді.",
-    cancel: "Сұранысты болдырмау", cancel_confirm: "Сұранысты шынымен болдырмайсың ба?",
-    waiting: "Әдетте ересектер бір күн ішінде жауап береді. Кейінірек қара.",
-    waiting_manual: "Ересек әлі Telegram-ды қоспаған, сондықтан өтінімді оған команда жеткізеді. Әдетте бір тәулікке дейін.",
-    result_q: "Сынамадан өте алдың ба?",
-    yes: "Иә", no: "Жоқ",
-    liked_q: "Бағыт ұнады ма?",
-    liked_yes: "Иә, тағы қалаймын", liked_no: "Менікі емес",
-    feedback: "Сынама туралы бірер сөз",
-    feedback_hint: "Міндетті емес. Телефон мен сілтемесіз.",
+    back: "Артқа",
+    want: "Сынап көргім келеді",
+    test: "Сынақ мысалы",
+    real: "Тәлімгер қатысуын растады",
+    fallback: "Сипаттама орысша",
+    why: "Неге саған сай",
+    what: "Не істеу керек",
+    success: "Нәтижені қалай бағалайсың",
+    question: "Тәлімгерге қоятын сұрақ",
+    where: "Қашан және қайда",
+    map: "Мекенжайды 2GIS-тен табу",
+    parents: "Ата-анаға жіберу",
+    request: "Тәлімгерге сұраныс",
+    demo: "Бұл мысал. Сұраныс жүйеде сақталады, шынайы кездесу болмайды.",
+    from_qr: "Сынаманың QR-кодын мына ұйымның плакатынан таптың",
+    nick: "Саған қалай жүгінуге болады?",
+    nick_hint: "Атың немесе лақап атың, 2–30 таңба. Тегіңді, телефоныңды, мекенжай мен сілтемені жазба.",
+    placeholder: "Мысалы, Айдос",
+    disclosure: "Команда мен тәлімгер лақап атыңды және сыныбыңды көреді. Ортақ құрылғыда сұраныстан кейін карточканы алып таста.",
+    send: "Сұраныс жіберу",
+    demo_send: "Сынақ сұранысын жіберу",
+    sending: "Жіберілуде…",
+    loading: "Жүктелуде…",
+    active: "Белсенді",
+    history: "Тарих",
+    all: "Барлығы",
+    mine_empty: "Сұраныс жіберген сынамаларың осында болады.",
+    mine_note: "Тізім осы браузерде сақталады. Деректерді тазаласаң немесе телефонды ауыстырсаң, тізім жоғалады.",
+    new: "Жаңа",
+    opened_demo: "Сынақ кездесуі расталды. Сынамамен танысу",
+    none: "Әзірге сынамалар жоқ.",
+    opened: "Тәлімгер кездесуді растады! Сынаманы ашу",
+    refresh: "Күйін жаңарту",
+    offline: "Байланыс жоқ. Сақталған деректер ескірген болуы мүмкін.",
+    cancel: "Сұранысты қайтарып алу",
+    cannot: "Келе алмаймын",
+    cancel_confirm: "Сұраныстан бас тартасың ба? Қайтадан сұраныс жіберу керек болады.",
+    meeting_confirm: "Тәлімгер сені күтіп отыр. Кездесуден бас тартып, орынды босатасың ба?",
+    check: "Жауапты кешке немесе ертең осы құрылғыдағы «Сынамаларым» бөлімінен қара. Кездесуге барар алдында растауды күт.",
+    manual: "«Сынама» тобы сұранысты тәлімгерге жеткізеді.",
+    unavailable: "Команда сұранысты журналдан көреді. Тәлімгерге жеткені әлі расталмады.",
+    remind: "Ертең сағат 18:00-де еске салу",
+    event: "Сынамадағы жауапты тексеру",
+    private: "Сілтеме арқылы сұранысыңды көруге болады. Оны ешкімге жіберме және ортақ күнтізбеге қоспа.",
+    copy: "Жеке сілтемені көшіру",
+    copied: "Көшірілді",
+    manual_copy: "Мәтінді көшір",
+    storage: "Браузер деректерді сақтамайды. Қайта кіру үшін жеке сілтемені көшір.",
+    passport: "Сынама төлқұжаты",
+    passport_open: "QR-кодты көрсету",
+    verified: "Сынамадан өткеніңді тәлімгер растады",
+    self: "Өткенін тек оқушы белгіледі",
+    comment: "Тәлімгер пікірі",
+    after: "Сынамадан кейін белгіле",
+    result: "Сынамадан өттің бе?",
+    yes: "Иә",
+    no: "Жоқ",
+    liked: "Бағыт ұнады ма?",
+    again: "Иә, тағы көремін",
+    other: "Маған ұнамады",
+    feedback: "Сынама туралы пікір",
+    optional: "Міндетті емес. Телефон мен сілтемені жазба.",
     save: "Сақтау",
-    saved: "Рахмет! Әрі қарай мынаны байқап көруге болады.",
-    next_title: "Әрі қарай не байқап көруге болады",
-    another: "Басқа сынама іріктеу",
-    erase: "Деректерімді жою",
-    erase_confirm: "Лақап атың мен пікіріңді серверден жою керек пе? Мұны қайтару мүмкін емес.",
-    erased: "Деректер жойылды.",
-    install: "Орнату",
-    grade_suffix: "сынып",
-    not_found: "Сынама табылмады.",
-    err: {
-      probe_full: "Бұл сынамада орын қалмады — басқасын таңда.",
-      grade_not_allowed: "Бұл сынама сенің сыныбыңа арналмаған.",
-      no_personal_data: "Телефон, пошта не сілтеме жазба — бұл қауіпті.",
-      too_many_requests: "Бұл желіден сұраныс тым көп. 10 минут күте тұр.",
-      probe_busy: "Бұл сынамаға қазір сұраныс көп. Бір сағаттан кейін қайтала немесе басқасын таңда.",
-      transition_not_allowed: "Бұл әрекет қазір қолжетімсіз — мәртебені жаңарт.",
-      contact_not_found: "Сұраныс табылмады.",
-      probe_not_found: "Сынама табылмады.",
-      validation: "Өрісті тексер: лақап ат 2–30 таңба.",
-      network: "Сервермен байланыс жоқ. Интернетті тексер.",
-      generic: "Бірдеңе дұрыс болмады. Қайталап көр."
-    }
+    saved: "Жауап сақталды",
+    next: "Келесі сынамалар",
+    another: "Басқа сынама таңдау",
+    forget: "Құрылғыдан алып тастау",
+    forget_confirm: "Сынаманы құрылғыдан алып тастайсың ба? Сұраныс серверде қалады. Жеке сілтемені сақтап ал.",
+    erase: "Осы сынама деректерін жою",
+    erase_all: "Барлық сынама деректерін жою",
+    erase_confirm: "Белсенді кездесуден бас тартып, лақап атыңды, жауаптар мен төлқұжатты серверден және құрылғыдан біржола жоясың ба?",
+    all_confirm: "Осы тізімдегі барлық сұранысты телефон мен серверден жоясың ба? Белсенді кездесулер тоқтатылады. Деректерді қайтару мүмкін емес.",
+    failed: "Сервердегі кей деректер жойылмады. Интернетті тексер де, қалған сынамаларды қайта жой.",
+    erased: "Осы сынаманың деректері жойылды.",
+    step_one: "Істі, сыныбыңды және уақытыңды таңда. Оралда қысқа сынамада не істей алатыныңды біл.",
+    step_two: "Лақап атпен сұраныс жібер. Тәлімгер кездесуді растап, орны мен уақытын жаза алады. Жауапты «Сынамаларым» бөлімінен қара.",
+    step_three: "Кездесуді ата-анаңмен талқыла. Күндіз ұйымда немесе бейнебайланыста кездес. Кейін нәтижені белгілеп, жаңа ұсыныстар ал.",
+    examples_note: "Сынақ мысалдары сервистің жұмысын көрсетеді. Олар шынайы тәлімгерге жазбайды.",
+    privacy_note: "Серверде лақап ат, сынып, тіл, сынама, күйі және жауаптар сақталады. Команда сұранысты Telegram арқылы жеткізе алады. Тегіңді, мекенжайыңды және байланыс деректеріңді жазба.",
+    privacy_erase: "Карточкадан жазбаны тек телефоннан немесе жеке деректерді серверден де жоя аласың. Иесіз статистика қалады. Сайт бұрын жіберілген хабарламалар мен өзге адамдар сақтаған көшірмелерді жоя алмайды.",
+    privacy_share: "Жеке сілтемемен сұранысты өзгертуге болады. Төлқұжат сілтемесі оны алған адамға ашық. Карта мекенжайды іздеу батырмасын басқанда ғана алады.",
+    probe_changed: "Шарттар өзгерді. Жібермес бұрын карточканы жаңартып, шарттарды тексер.",
+    probe_full: "Бос орын қалмады. Басқа нұсқаны қара.",
+    grade_not_allowed: "Сынама басқа сыныптарға арналған.",
+    no_personal_data: "Телефон, электрондық пошта немесе сілтемені алып таста. Олар тәлімгерге қажет емес.",
+    too_many_requests: "Осы желіден тым көп сұраныс түсті. 10 минут күт.",
+    probe_busy: "Сұраныс көп. Бір сағаттан кейін қайтала немесе басқа сынама таңда.",
+    transition_not_allowed: "Бұл әрекет қазір қолжетімсіз. Күйін жаңарт.",
+    contact_not_found: "Сұраныс табылмады.",
+    probe_not_found: "Сынама қолжетімсіз. Басқасын таңда.",
+    validation: "2–30 таңбадан тұратын ат немесе лақап ат жаз.",
+    network: "Сервермен байланыс жоқ. Интернетті тексеріп, қайтала.",
+    generic: "Қате шықты. Қайталап көр."
   }
 };
 
-var INTERESTS = [
-  { id: "hands", ru: ["Сделать руками", "еда, ремонт, мастерские"], kk: ["Қолмен жасау", "тамақ, жөндеу, шеберханалар"],
-    icon: '<svg viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#fbf0d6"/><path d="M13 27l9-9m-2-5l7 7-3 3-7-7z" stroke="#b07a00" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
-  { id: "tech", ru: ["Разобраться в технике", "сайты, данные, теплицы"], kk: ["Техниканы түсіну", "сайттар, деректер, жылыжайлар"],
-    icon: '<svg viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#e3f0ec"/><rect x="11" y="13" width="18" height="12" rx="2" stroke="#1f6f5c" stroke-width="2.6" fill="none"/><path d="M16 29h8" stroke="#1f6f5c" stroke-width="2.6" stroke-linecap="round"/></svg>' },
-  { id: "people", ru: ["Поговорить с людьми", "медицина, события, сервис"], kk: ["Адамдармен сөйлесу", "медицина, іс-шаралар, қызмет"],
-    icon: '<svg viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#f3e6ef"/><path d="M11 14h14a3 3 0 013 3v5a3 3 0 01-3 3h-7l-5 4v-4h-2a3 3 0 01-3-3v-5a3 3 0 013-3z" stroke="#8a3d6e" stroke-width="2.4" fill="none" stroke-linejoin="round"/></svg>' }
-];
-
-// ---------- хранилище на телефоне ----------
-function loadStore() {
-  var base = { lang: null, grade: null, maxHours: null, nick: "", contacts: [], cache: {}, tried: [] };
-  try { var s = JSON.parse(localStorage.getItem(STORE_KEY) || "{}"); for (var k in s) base[k] = s[k]; } catch (e) {}
-  return base;
+const $ = id => document.getElementById(id);
+const app = $("app");
+const interests = ["hands", "tech", "people"];
+const active = c => ["confirmed", "requested"].includes(c.status);
+const ui = {page: 0, probes: Object.create(null), filter: "all", loading: {}, drafts: {}, stale: false};
+const store = {grade: null, maxHours: null, contacts: [], cache: {}, tried: [], nick: ""};
+try { Object.assign(store, JSON.parse(localStorage.getItem(STORE_KEY))); } catch (_) {}
+if (!["ru", "kk"].includes(store.lang)) store.lang = /^kk/i.test(navigator.language) ? "kk" : "ru";
+function save() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); }
+  catch (_) { ui.storageError = true; }
 }
-var store = loadStore();
-function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {} }
-if (!store.lang) store.lang = /^kk/i.test(navigator.language || "") ? "kk" : "ru";
+const tr = key => I18N[store.lang][key];
+const esc = x => String(x == null ? "" : x).replace(/[&<>"']/g, c =>
+  ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"})[c]);
+const err = e => Object.prototype.hasOwnProperty.call(I18N.ru, e.code) ? tr(e.code) : tr("generic");
+const on = (name, fn) => window.addEventListener(name, fn);
+const icon = name => {
+  const paths = {
+    home:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM16 8l-2 6-6 2 2-6Z",
+    mine:"M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1Z",
+    out:"M6 18 18 6M7 6h11v11", arrow:"M4 12h16m-7-7 7 7-7 7", back:"M20 12H4m7 7-7-7 7-7",
+    info:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v5m0-9v.3",
+    clock:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 6v6l4 2",
+    grade:"m2 9 10-5 10 5-10 5Zm4 2v6q6 5 12 0v-6m4-2v7",
+    tick:"m5 12 5 5 9-10"
+  };
+  return `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+};
 
-// Состояние текущего сеанса (не сохраняется).
-var ui = { interest: null, results: null, probes: {}, next: {}, flash: null, offline: false };
-
-function tr(key) { var d = I18N[store.lang]; return (d && d[key]) || I18N.ru[key] || key; }
-function errText(code) { return I18N[store.lang].err[code] || I18N[store.lang].err.generic; }
-function esc(s) {
-  return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
-    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-  });
+async function api(path, method = "GET", body) {
+  const opts = {method};
+  if (body) {
+    opts.body = JSON.stringify(body);
+    opts.headers = {"Content-Type": "application/json"};
+  }
+  let r;
+  try { r = await fetch(API + path, opts); } catch (_) { throw {code:"network"}; }
+  const data = await r.json().catch(() => null);
+  if (!r.ok || !data) throw {code: (data && data.error) || "generic"};
+  if (r.headers.get("X-Synama-Offline")) data.stale = true;
+  return data;
 }
-
-// ---------- сеть ----------
-function api(path, opts) {
-  opts = opts || {};
-  var init = { method: opts.method || "GET", headers: { "Content-Type": "application/json" } };
-  if (opts.body) init.body = JSON.stringify(opts.body);
-  return fetch(API + path, init).then(function (res) {
-    ui.offline = res.headers.get("X-Synama-Offline") === "1";
-    return res.json().catch(function () { return null; }).then(function (data) {
-      if (!res.ok) {
-        var code = (data && data.error) || (res.status === 422 ? "validation" : "generic");
-        throw { code: code };
-      }
-      return data;
-    });
-  }, function () { throw { code: "network" }; });
-}
-
-function remember(items) { (items || []).forEach(function (p) { ui.probes[p.id] = p; }); }
-
-// ---------- отрисовка ----------
-var app = document.getElementById("app");
-
-function setView(html, focus) {
-  app.innerHTML = html;
-  if (focus !== false) { window.scrollTo(0, 0); app.focus({ preventScroll: true }); }
+function remember(items) { items.forEach(p => { ui.probes[p.id] = p; }); }
+function fresh() { return !ui.stale && navigator.onLine; }
+function header() {
+  const count = fresh() ? store.contacts.filter(c => c.unread).length : 0;
+  document.title = (count ? "("+count+") " : "") + "Сынама";
   document.documentElement.lang = store.lang;
-  document.getElementById("lang").textContent = tr("lang_switch");
-  var page = location.hash.indexOf("#/mine") === 0 || location.hash.indexOf("#/card") === 0 ? "mine" : "home";
-  var navs = document.querySelectorAll("[data-nav]");
-  for (var i = 0; i < navs.length; i++) {
-    var n = navs[i], isMine = n.getAttribute("data-nav") === "mine";
-    n.innerHTML = esc(tr(isMine ? "nav_mine" : "nav_home")) +
-      (isMine && store.contacts.length ? ' <span class="count">' + store.contacts.length + "</span>" : "");
-    if ((isMine ? "mine" : "home") === page) n.setAttribute("aria-current", "page"); else n.removeAttribute("aria-current");
-  }
+  $("languages").setAttribute("aria-label", tr("language"));
+  document.querySelectorAll("[data-lang]").forEach(b => b.setAttribute("aria-pressed", b.dataset.lang === store.lang));
+  document.querySelectorAll("[data-nav]").forEach(a => {
+    const key = a.dataset.nav;
+    a.innerHTML = icon(key) + tr(key) + (key === "mine" && count ? `<b class="count">${count}</b>` : "");
+    if (key === ui.nav) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  ["partner", "partner-mobile"].forEach(id => {
+    $(id).innerHTML = tr("mentor") + icon("out");
+    $(id).href = "/partner?lang=" + store.lang;
+  });
+  ["how", "privacy", "install"].forEach(id => $(id).textContent = tr(id));
+  $("install").hidden = !ui.install || !store.contacts.length;
+}
+function render(html, focus = true) {
+  app.innerHTML = html;
+  header();
+  if (!focus) return;
+  window.scrollTo(0, 0);
+  const h = app.querySelector("h1") || app;
+  h.tabIndex = -1;
+  h.focus({preventScroll:true});
+  $("live").textContent = h.innerText.replace(/\s+/g," ");
+}
+const statusLine = stale => stale ? `<p class="notice">${tr("offline")}</p>` : "";
+const back = (url = "#/", key = "back") => `<a class="back" href="${url}">${icon("back")}${tr(key)}</a>`;
+const errorBox = '<p class="error" id="error" role="alert"></p>';
+const action = (key, act = key, type = "soft") =>
+  `<button type="button" data-act="${act}" class="${type}">${tr(key)}</button>`;
+const change = () => `<a class="soft" href="#/">${tr("change")}</a>`;
+const loading = () => render(`<p class="loading" role="status">${tr("loading")}</p>`, false);
+const warn = text => { if ($("error")) $("error").textContent = text; };
+const another = () => `<a class="cta" href="#/">${tr("another")}${icon("arrow")}</a>`;
+
+function options(name, items, selected, className = "") {
+  return `<div class="choices ${className}">${items.map(([value, text]) =>
+    `<button type="button" data-pick="${name}" data-value="${value}" aria-pressed="${selected === value}">${text}</button>`).join("")}</div>`;
+}
+function grades() {
+  return `<fieldset><legend>${icon("grade")}${tr("grade")}</legend>
+    ${options("grade", [7,8,9,10,11,12].map(g => [g,g]), store.grade, "grades")}</fieldset>`;
+}
+function notice() {
+  if (!$("updates")) return;
+  const c = store.contacts.find(c => c.unread && c.status === "confirmed");
+  $("updates").innerHTML = !fresh() ? statusLine(true) : c ?
+    `<a class="success" href="#/card/${esc(c.token)}">${icon("tick")}${tr(store.cache[c.token].probe.is_test ? "opened_demo" : "opened")}</a>` : "";
+}
+function metaNote() {
+  const m = ui.meta;
+  if (!$("note")) return;
+  const key = !m ? "intro" : !m.has_real ? "examples" : m.data_note ? "mixed" : "intro";
+  $("note").innerHTML = icon("info") + `<span>${tr(key)} <a href="#/about">${tr("details")}</a></span>`;
+}
+function home() {
+  const titles = `<span>${tr("city")}<svg viewBox="0 0 240 14" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M3 11Q82-3 238 8Q105 4 5 14Z" fill="#ffd34a" stroke="#ffd34a" stroke-width="2"/></svg></span>`;
+  const heading = store.lang === "ru" ? tr("title")+"<br>"+titles : titles+"<br>"+tr("title");
+  const cards = interests.map(k => [k, `<img src="${k}.svg" alt=""><span><strong>${tr(k)}</strong>
+    <small>${tr(k+"_eg")}</small></span><i>${icon("tick")}</i>`]);
+  render(`<div id="updates"></div><section class="hero"><div><h1>${heading}</h1>
+    <p>${tr("lead")}</p></div><img src="oral.svg" width="530" height="254" alt=""></section>
+    <form id="pick" class="panel" novalidate><fieldset><legend>${tr("q_interest")}</legend>
+    ${options("interest", cards, store.interest, "interests")}</fieldset>
+    <div class="criteria">${grades()}<fieldset><legend>${icon("clock")}${tr("time")}</legend>
+    ${options("maxHours", [[1,tr("hour")],[3,tr("three")],[0,tr("any")]], store.maxHours || 0, "times")}</fieldset></div>
+    ${errorBox}<div class="go"><div id="note"></div>
+    <button type="submit" class="cta">${tr("find")}${icon("arrow")}</button></div></form>`);
+  metaNote(); notice(); refreshMine();
+  const lang = store.lang;
+  api("/api/meta?lang=" + lang).then(m => {
+    if (lang !== store.lang) return;
+    ui.meta = {has_real: m.has_real, data_note: !!m.data_note};
+    metaNote();
+    if (m.stale) { ui.stale = true; notice(); }
+  }).catch(() => { ui.stale = true; notice(); });
+}
+function badge(p) {
+  return `<span class="tag ${p.is_test ? "demo" : "real"}">${tr(p.is_test ? "test" : "real")}</span>` +
+    (p.fallback_lang ? ` <small>${tr("fallback")}</small>` : "");
+}
+function probe(p, link = true) {
+  const why = (p.reasons || []).map(r => `<li>${icon("tick")}${esc(r)}</li>`).join("");
+  return `<article class="panel probe">${badge(p)}
+    <h2>${esc(p.title)}</h2><p class="muted">${esc(p.adult_role)} · ${esc(p.org)}</p>
+    <b class="facts">${esc([p.duration_label,p.format_label,p.district_label].join(" · "))}</b>
+    <p>${esc(p.what_to_do)}</p>
+    ${why ? `<div class="why"><strong>${tr("why")}</strong><ul>${why}</ul></div>` : ""}
+    ${link ? `<a class="cta" href="#/request/${encodeURIComponent(p.id)}">${tr("want")}${icon("arrow")}</a>` : ""}</article>`;
+}
+function group(items, key) {
+  return items.length ? (key ? `<h2 class="group">${tr(key)}</h2>` : "") +
+    `<div class="grid">${items.map(p => probe(p)).join("")}</div>` : "";
+}
+function empty() {
+  return `<div class="panel"><p>${tr("empty")}</p><div class="actions">
+    ${interests.map(k => action(k, k)).join("")}</div>
+    <p>${tr("invite")}</p>${action("share","invite")}</div>`;
+}
+function query(extra) {
+  const ids = store.tried.concat(extra || []).reverse().join(",").slice(0, 990);
+  return "/api/probes?grade=" + store.grade + "&lang=" + store.lang +
+    (store.interest ? "&interest=" + store.interest : "") + (store.maxHours ? "&max_hours=" + store.maxHours : "") +
+    (ids ? "&exclude=" + encodeURIComponent(ids) : "");
+}
+async function results() {
+  if (!store.interest || !store.grade) { location.replace("#/"); return; }
+  const page = ui.page;
+  loading();
+  try {
+    const d = await api(query());
+    if (page !== ui.page) return;
+    const other = d.real_elsewhere || [];
+    remember(d.items.concat(other));
+    const primary = d.items.filter(p => p.match === "primary");
+    const alt = d.items.filter(p => p.match !== "primary");
+    render(`<section class="screen">${back("#/","change")}<h1>${tr("results")}</h1>
+      ${statusLine(d.stale)}${group(primary)}${group(alt, "alt")}${group(other, "elsewhere")}
+      ${d.items.length ? "" : empty()}${errorBox}</section>`);
+  } catch (e) { if (page === ui.page) failure(e); }
+}
+function failure(e) {
+  render(`<section class="screen slim"><h1>${err(e)}</h1><div class="actions">${change()}${action("refresh")}</div></section>`);
 }
 
-function spinner() { setView('<div class="spinner" role="status" aria-label="…"></div>', false); }
-
-function probeCard(p, opts) {
-  opts = opts || {};
-  var reasons = (p.reasons || []).map(function (r) { return "<li>" + esc(r) + "</li>"; }).join("");
-  return '<article class="probe">' +
-    '<div class="pills"><span class="pill">' + esc(p.format_label) + " · " + esc(p.duration_label) + "</span>" +
-    '<span class="pill">' + esc(p.district_label) + "</span>" +
-    (p.is_test ? '<span class="pill test">' + esc(tr("test_badge")) + "</span>" : "") + "</div>" +
-    "<h2>" + esc(p.title) + "</h2>" +
-    '<p class="who">' + esc(p.adult_role) + " · " + esc(p.org) + "</p>" +
-    '<p class="what">' + esc(p.what_to_do) + "</p>" +
-    (reasons ? '<ul class="reasons">' + reasons + "</ul>" : "") +
-    (opts.noButton ? "" : '<a class="btn" href="#/request/' + encodeURIComponent(p.id) + '">' + esc(tr("want")) + "</a>") +
-    "</article>";
-}
-
-// #/ — первый экран
-function viewHome() {
-  var L = store.lang;
-  var interests = INTERESTS.map(function (it) {
-    return '<button type="button" class="interest" data-interest="' + it.id + '" aria-pressed="' + (ui.interest === it.id) + '">' +
-      it.icon + "<span><b>" + esc(it[L][0]) + "</b><small>" + esc(it[L][1]) + "</small></span></button>";
-  }).join("");
-  var grades = [7, 8, 9, 10, 11, 12].map(function (g) {
-    return '<button type="button" class="chip" data-grade="' + g + '" aria-pressed="' + (store.grade === g) + '">' + g + "</button>";
-  }).join("");
-  var times = [[1, "time_1"], [3, "time_3"], [null, "time_any"]].map(function (t) {
-    return '<button type="button" class="chip" data-hours="' + (t[0] || "") + '" aria-pressed="' + (store.maxHours === t[0]) + '">' + esc(tr(t[1])) + "</button>";
-  }).join("");
-  setView(
-    '<section class="hero"><p class="eyebrow">' + esc(tr("city")) + "</p><h1>" + esc(tr("tagline")) + '</h1><p class="lead">' + esc(tr("lead")) + "</p></section>" +
-    '<form id="pick" novalidate>' +
-    "<fieldset><legend>" + esc(tr("q_interest")) + '</legend><div class="interests">' + interests + "</div></fieldset>" +
-    "<fieldset><legend>" + esc(tr("grade")) + '</legend><div class="chips">' + grades + "</div></fieldset>" +
-    "<fieldset><legend>" + esc(tr("time")) + '</legend><div class="chips">' + times + "</div></fieldset>" +
-    '<p class="error" role="alert" id="pick-error"></p>' +
-    '<button class="cta" type="submit">' + esc(tr("find")) + "</button></form>" +
-    '<p class="note">' + esc(tr("test_data")) + "</p>"
-  );
-}
-
-function findProbes() {
-  var err = document.getElementById("pick-error");
-  if (!ui.interest) { err.textContent = tr("need_interest"); return; }
-  if (!store.grade) { err.textContent = tr("need_grade"); return; }
-  var q = "?interest=" + ui.interest + "&grade=" + store.grade + "&lang=" + store.lang +
-    (store.maxHours ? "&max_hours=" + store.maxHours : "") +
-    (store.tried.length ? "&exclude=" + encodeURIComponent(store.tried.join(",")) : "");
-  ui.lastQuery = q;
-  spinner();
-  api("/api/probes" + q).then(function (data) {
-    ui.results = data.items; remember(data.items);
-    location.hash = "#/results";
-  }, function (e) { viewHome(); document.getElementById("pick-error").textContent = errText(e.code); });
-}
-
-// #/results
-function viewResults() {
-  if (!ui.results) { location.hash = "#/"; return; }
-  var primary = ui.results.filter(function (p) { return p.match === "primary"; });
-  var alt = ui.results.filter(function (p) { return p.match !== "primary"; });
-  var html = '<h1 class="section-title">' + esc(tr("results_title")) + '</h1><p class="muted">' + esc(tr("results_sub")) + "</p>";
-  if (!ui.results.length) html += '<p class="empty">' + esc(tr("empty")) + "</p>";
-  html += primary.map(function (p) { return probeCard(p); }).join("");
-  if (alt.length) html += '<p class="group-label">' + esc(tr("alt_label")) + "</p>" + alt.map(function (p) { return probeCard(p); }).join("");
-  html += '<a class="btn secondary" href="#/">' + esc(tr("change")) + "</a>";
-  setView(html);
-}
-
-// #/request/:id
-function viewRequest(id) {
-  var p = ui.probes[id];
+// Запрос и варианты замены. Код с плаката относится только к текущему маршруту.
+async function request(id, qr) {
+  const page = ui.page;
+  let p = ui.probes[id];
   if (!p) {
-    spinner();
-    api("/api/probes/" + encodeURIComponent(id) + "?lang=" + store.lang).then(function (d) {
-      ui.probes[id] = d; viewRequest(id);
-    }, function (e) { setView('<p class="error">' + esc(errText(e.code)) + '</p><a class="btn secondary" href="#/">' + esc(tr("change")) + "</a>"); });
-    return;
+    loading();
+    try {
+      p = await api("/api/probes/" + encodeURIComponent(id) + "?lang=" + store.lang);
+      if (page !== ui.page) return;
+      remember([p]);
+    } catch (e) { if (page === ui.page) failure(e); return; }
   }
-  var grades = "";
-  if (!store.grade) {
-    grades = "<fieldset><legend>" + esc(tr("grade")) + '</legend><div class="chips">' + [7, 8, 9, 10, 11, 12].map(function (g) {
-      return '<button type="button" class="chip" data-grade="' + g + '" aria-pressed="false">' + g + "</button>";
-    }).join("") + "</div></fieldset>";
+  const prev = store.contacts.find(c => c.probeId === id && active(store.cache[c.token] || c));
+  const label = tr(p.is_test ? "demo_send" : "send");
+  render(`<section class="screen">${back(qr || !store.interest ? "#/" : "#/results")}
+    <h1>${tr("request")}</h1>${statusLine(p.stale)}
+    ${qr ? `<p class="notice">${tr("from_qr")} «${esc(p.org)}»</p>` : ""}
+    <div class="split">${probe(p,false)}
+    <form id="request" class="panel stack" novalidate>
+    ${p.is_test ? `<div class="notice">${tr("demo")}</div>` : ""}
+    <div><label for="nick">${tr("nick")}</label>
+    <input id="nick" autocomplete="off" aria-describedby="hint error" maxlength="30" required
+      placeholder="${tr("placeholder")}" value="${esc(ui.drafts.nick == null ? store.nick : ui.drafts.nick)}">
+    <small id="hint">${tr("nick_hint")}</small></div>${grades()}
+    <small>${tr("disclosure")}</small>${errorBox}
+    ${prev ? `<a class="cta" href="#/card/${esc(prev.token)}">${tr("mine")}${icon("arrow")}</a>` :
+    `<button type="submit" class="cta">${label}${icon("arrow")}</button>`}</form></div><div id="similar"></div></section>`);
+  $("request").onsubmit = async e => {
+    e.preventDefault();
+    if (prev || ui.sending) return;
+    const nickname = $("nick").value.trim().replace(/\s+/g," ");
+    if (nickname.length < 2) { warn(tr("validation")); $("nick").focus(); return; }
+    if (!store.grade) { warn(tr("need_grade")); return; }
+    const btn = $("request").querySelector("[type=submit]");
+    ui.sending = true;
+    btn.disabled = true; btn.textContent = tr("sending"); warn("");
+    try {
+      const d = await api("/api/contacts", "POST", {probe_id:id, revision:p.revision || "", nickname, grade:store.grade,
+        lang:store.lang, source:qr ? "qr" : "app", demo:!!p.is_test});
+      store.nick = nickname;
+      put(d.student_token, d, true);
+      if (page === ui.page) location.replace("#/card/" + d.student_token);
+      else if (ui.nav === "mine" && !ui.token) mine();
+    } catch (e) {
+      if (page !== ui.page) return;
+      btn.disabled = false; btn.textContent = label;
+      warn(err(e));
+      if (e.code === "probe_changed") {
+        delete ui.probes[id]; btn.disabled = true;
+        $("similar").innerHTML = action("refresh");
+      }
+      if (["probe_full","probe_busy","probe_not_found"].includes(e.code)) {
+        try {
+          const alt = await api(query([id]) + "&limit=2");
+          if (page !== ui.page) return;
+          remember(alt.items);
+          $("similar").innerHTML = alt.items.length ? group(alt.items,"alt") : empty();
+          $("error").scrollIntoView({block:"center"});
+        } catch (_) { if (page === ui.page) $("similar").innerHTML = change(); }
+      }
+    } finally { ui.sending = false; }
+  };
+}
+
+// Только localStorage хранит личные карточки. При обновлении не теряем рекомендации.
+function put(token, d, seen) {
+  const old = store.cache[token] || {};
+  const p = d.probe;
+  let c = store.contacts.find(c => c.token === token);
+  if (!c) {
+    c = {token, probeId:p.id, created:Date.parse(d.created_at) || Date.now()};
+    store.contacts.unshift(c);
   }
-  setView(
-    '<h1 class="section-title">' + esc(tr("request_title")) + '</h1><p class="muted">' + esc(tr("request_sub")) + "</p>" +
-    (ui.source === "qr" ? '<p class="note">' + esc(tr("from_qr")) + "</p>" : "") +
-    probeCard(p, { noButton: true }) +
-    '<form id="request" class="panel" data-id="' + esc(id) + '" novalidate>' +
-    '<label class="field" for="nick">' + esc(tr("nick")) + '<span class="hint">' + esc(tr("nick_hint")) + "</span></label>" +
-    '<input id="nick" type="text" maxlength="30" minlength="2" autocomplete="nickname" required value="' + esc(store.nick) + '">' +
-    (store.grade ? '<p class="muted" style="margin-top:8px">' + store.grade + " " + esc(tr("grade_suffix")) + "</p>" : grades) +
-    '<p class="error" role="alert" id="req-error"></p>' +
-    '<button class="cta" type="submit">' + esc(tr("send")) + "</button></form>"
-  );
+  if (!d.next && old.next && old.lang === store.lang)
+    d.next = old.next.filter(p => !store.tried.includes(p.id));
+  if (old.answered || d.next) d.answered = true;
+  d.lang = store.lang;
+  c.unread = !seen && !!(c.unread || (old.status && (old.status !== d.status ||
+    old.delivery !== d.delivery || old.adult_feedback !== d.adult_feedback ||
+    (d.passport && d.passport.verified_by_adult && !(old.passport && old.passport.verified_by_adult)))));
+  c.status = d.status; c.title = p.title;
+  store.cache[token] = d;
+  if (["declined","cancelled"].includes(d.status)) store.tried = store.tried.filter(id => id !== p.id);
+  else if (!store.tried.includes(p.id)) store.tried.push(p.id);
+  save();
 }
-
-function sendRequest(form) {
-  var id = form.getAttribute("data-id");
-  var nick = document.getElementById("nick").value.trim();
-  var err = document.getElementById("req-error");
-  if (nick.length < 2) { err.textContent = errText("validation"); return; }
-  if (!store.grade) { err.textContent = tr("need_grade"); return; }
-  var btn = form.querySelector("button[type=submit]");
-  btn.disabled = true; btn.textContent = tr("sending");
-  api("/api/contacts", { method: "POST", body: { probe_id: id, nickname: nick, grade: store.grade, lang: store.lang, source: ui.source === "qr" ? "qr" : "app" } })
-    .then(function (d) {
-      store.nick = nick;
-      store.contacts.unshift({ token: d.student_token, probeId: id, title: d.probe.title, created: Date.now() });
-      store.cache[d.student_token] = d;
-      if (store.tried.indexOf(id) < 0) store.tried.push(id);
-      save();
-      ui.flash = d.notify_channel === "telegram" ? tr("sent") : tr("sent_manual"); ui.source = null;
-      location.hash = "#/card/" + d.student_token;
-    }, function (e) {
-      err.textContent = errText(e.code); btn.disabled = false; btn.textContent = tr("send");
-    });
+function removeLocal(token) {
+  const prev = store.contacts.find(c => c.token === token);
+  store.contacts = store.contacts.filter(c => c.token !== token);
+  if (prev && !store.contacts.some(c => c.probeId === prev.probeId))
+    store.tried = store.tried.filter(id => id !== prev.probeId);
+  store.nick = ""; ui.drafts = {};
+  delete store.cache[token]; delete ui.loading[token];
+  save();
 }
-
-// #/card/:token
-function viewCard(token, fresh) {
-  var c = store.cache[token];
-  if (!c && !fresh) { spinner(); }
-  if (c) renderCard(token, c, false, true);  // флеш сохраняем до свежего ответа сервера
-  if (!fresh) refreshCard(token);
+const contactPath = token => "/api/contacts/" + encodeURIComponent(token);
+async function reloadContact(token) {
+  const page = ui.page, job = {};
+  ui.loading[token] = job;
+  const d = await api(contactPath(token) + "?lang=" + store.lang);
+  if (page !== ui.page || ui.loading[token] !== job) return;
+  if (d.erased) removeLocal(token);
+  else put(token,d,token === ui.token);
+  return d;
 }
-
-function refreshCard(token) {
-  api("/api/contacts/" + encodeURIComponent(token) + "?lang=" + store.lang).then(function (d) {
-    store.cache[token] = d; updateTitle(token, d); save();
-    if (location.hash === "#/card/" + token) renderCard(token, d, true);
-  }, function (e) {
-    if (e.code === "network") { ui.offline = true; if (store.cache[token]) renderCard(token, store.cache[token], true); else setView('<p class="error">' + esc(errText("network")) + "</p>"); }
-    else setView('<p class="error">' + esc(errText(e.code)) + "</p>");
-  });
+async function refreshMine() {
+  if (!store.contacts.length || ui.busy) return;
+  const page = ui.page;
+  let offline = false;
+  await Promise.all(store.contacts.slice(0,10).map(c => reloadContact(c.token).catch(() => { offline = true; })));
+  if (page !== ui.page) return;
+  ui.stale = offline;
+  header(); notice(); entries();
 }
-
-function updateTitle(token, d) {
-  store.contacts.forEach(function (c) { if (c.token === token && d.probe) { c.title = d.probe.title; c.status = d.status; c.statusLabel = d.status_label; } });
+function passportLink(d) { return "/v/" + encodeURIComponent(d.passport.code) + "?lang=" + store.lang; }
+function entries() {
+  if (!$("entries")) return;
+  const list = store.contacts.filter(c => ui.filter === "all" ||
+    active(store.cache[c.token] || c) === (ui.filter === "active"));
+  if (fresh()) list.sort((a,b) => Number(!!b.unread) - Number(!!a.unread));
+  $("entries").innerHTML = statusLine(!fresh()) + list.map(c => {
+    const d = store.cache[c.token] || {};
+    const date = new Date(c.created).toLocaleDateString(store.lang === "kk" ? "kk-KZ" : "ru-RU");
+    return `<article class="panel entry"><a href="#/card/${esc(c.token)}">
+      <small>${date}${d.probe && d.probe.is_test ? " · "+tr("test") : ""}</small>
+      <h2>${esc(c.title)} ${fresh() && c.unread ? `<span class="tag real">${tr("new")}</span>` : ""}</h2>
+      <span>${esc(d.status_label || "…")}</span>${icon("arrow")}</a>
+      ${d.student_liked == null ? "" : `<p>${tr(d.student_liked ? "again" : "other")}</p>`}
+      ${d.passport ? `<a class="back" href="${passportLink(d)}">${tr("passport")} · ${tr(d.passport.verified_by_adult ? "verified" : "self")}</a>` : ""}</article>`;
+  }).join("") + (list.length ? "" : `<p class="panel">${tr(store.contacts.length ? "none" : "mine_empty")}</p>`);
 }
-
-function infoRow(label, value) { return value ? "<div><dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd></div>" : ""; }
-
-function choice(name, value, label) {
-  var id = name + "-" + value;
-  return '<input class="choice" type="radio" id="' + id + '" name="' + name + '" value="' + value + '">' +
-    '<label class="chip" for="' + id + '">' + esc(label) + "</label>";
+function mine() {
+  render(`<section class="screen slim stack"><h1>${tr("mine")}</h1>
+    <small>${tr("mine_note")}</small>
+    ${store.contacts.length ? options("filter",["all","active","history"].map(k => [k,tr(k)]),ui.filter) : ""}
+    <div id="entries" class="stack"></div>${errorBox}
+    ${another()}${store.contacts.length ? action("erase_all","erase_all","danger") : ""}</section>`);
+  entries(); refreshMine();
 }
-
-function renderCard(token, d, keepScroll, keepFlash) {
-  var p = d.probe || {};
-  var s = d.status;
-  var html = "";
-  if (ui.flash) { html += '<p class="flash" role="status">' + esc(ui.flash) + "</p>"; }
-  if (ui.offline) html += '<p class="note">' + esc(tr("offline")) + "</p>";
-  html += '<div class="card-head"><span class="status ' + esc(s) + '">' + esc(d.status_label) + "</span>" +
-    "<h1>" + esc(p.title) + '</h1><p class="muted">' + esc(p.adult_role) + " · " + esc(p.org) + "</p></div>";
-  if (s === "requested") html += '<p class="note">' + esc(tr(d.delivery === "telegram" ? "waiting" : "waiting_manual")) + "</p>";
-  if (d.adult_reply) html += '<div class="reply"><b>' + esc(tr("adult_reply")) + "</b>" + esc(d.adult_reply) + "</div>";
-  html += '<dl class="info">' + infoRow(tr("what"), p.what_to_do) + infoRow(tr("success"), p.success) +
-    infoRow(tr("question"), p.question) + infoRow(tr("where"), p.where) +
-    infoRow(tr("who"), p.adult_role ? p.adult_role + " · " + p.org + " · " + p.duration_label : "") + "</dl>";
-  if (d.passport) html += passportBlock(d);
-  html += '<p class="note">' + esc(d.safety) + "</p>";
-
-  var next = ui.next[token];
-  if (s === "confirmed" || ((s === "completed" || s === "not_completed" || s === "repeat_invited") && !d.student_feedback && !next)) {
-    html += '<form id="result" class="panel" data-token="' + esc(token) + '" novalidate>';
-    if (s === "confirmed") html += "<fieldset><legend>" + esc(tr("result_q")) + '</legend><div class="chips">' + choice("done", "1", tr("yes")) + choice("done", "0", tr("no")) + "</div></fieldset>";
-    html += "<fieldset><legend>" + esc(tr("liked_q")) + '</legend><div class="chips">' + choice("liked", "1", tr("liked_yes")) + choice("liked", "0", tr("liked_no")) + "</div></fieldset>" +
-      '<label class="field" for="feedback">' + esc(tr("feedback")) + '<span class="hint">' + esc(tr("feedback_hint")) + "</span></label>" +
-      '<textarea id="feedback" maxlength="300"></textarea>' +
-      '<p class="error" role="alert" id="res-error"></p>' +
-      '<button class="cta" type="submit" style="margin-top:12px">' + esc(tr("save")) + "</button></form>";
+function passport(d) {
+  return `<div class="success stack"><strong>${tr("passport")} · ${tr(d.passport.verified_by_adult ? "verified" : "self")}</strong>
+    ${d.adult_feedback ? `<div>${tr("comment")} · ${esc(d.adult_feedback)}</div>` : ""}
+    <div class="actions"><a class="cta" href="${passportLink(d)}">${tr("passport_open")}</a>${action("share","passport")}</div></div>`;
+}
+function feedback(d) {
+  if (!["confirmed","completed","not_completed","repeat_invited"].includes(d.status)) return "";
+  if (d.answered || d.student_feedback || d.student_liked != null)
+    return `<div class="notice">${tr("saved")} ${esc(d.student_feedback)}</div>`;
+  const pair = (key, yes, no) => `<fieldset><legend>${tr(key)}</legend>${options(key,[[1,tr(yes)],[0,tr(no)]],ui.drafts[key])}</fieldset>`;
+  return `<form class="panel stack" id="result"><h2>${tr("after")}</h2>
+    ${d.status === "confirmed" ? pair("result","yes","no") : ""}${pair("liked","again","other")}
+    <div><label for="feedback">${tr("feedback")}</label>
+    <textarea rows="3" maxlength="300" id="feedback" aria-describedby="optional">${esc(ui.drafts.feedback)}</textarea>
+    <small id="optional">${tr("optional")}</small></div>
+    <p class="error" role="alert" id="res-error"></p><button type="submit" class="cta">${tr("save")}</button></form>`;
+}
+function plan(d) {
+  const p = d.probe;
+  if (d.status === "requested") {
+    const extra = ["unavailable","manual"].includes(d.delivery) ? tr(d.delivery) : "";
+    return `<div class="notice stack">${p.is_test ? tr("demo") : extra + " " + tr("check")}
+      <div class="actions">${action("refresh")}${p.is_test ? "" : action("remind")}</div></div>`;
   }
-  if (next) {
-    html += '<h2 class="section-title" style="margin-top:22px">' + esc(tr("next_title")) + "</h2>" +
-      (next.length ? next.map(function (n) { return probeCard(n); }).join("") : '<p class="empty">' + esc(tr("empty")) + "</p>");
+  if (!d.adult_reply && !p.where) return "";
+  const street = /(?:ул\.|улиц[аеы]|проспект|пр-т|көшесі|даңғылы|мкр\.?|микрорайон)\s+[^,\n]*?\d+[а-яa-z]?/i;
+  const streetInReply = street.exec(d.adult_reply || "");
+  const address = streetInReply ? streetInReply[0] : p.where || "";
+  const map = !p.is_test && p.district !== "online" && /\d/.test(address) &&
+    !/https?:|www\.|онлайн|zoom|@/i.test(address);
+  return `<div class="success stack"><h2>${tr("where")}</h2>
+    <strong>${esc(d.adult_reply)}</strong>${p.where && p.where !== d.adult_reply ? `<div>${esc(p.where)}</div>` : ""}
+    <div class="actions">${map ? `<a class="soft" target="_blank" rel="noreferrer" href="https://2gis.kz/uralsk/search/${encodeURIComponent(address)}">${tr("map")}</a>` : ""}
+    ${action("parents")}</div></div>`;
+}
+function renderCard(d, focus) {
+  const p = d.probe;
+  const tasks = [["what",p.what_to_do],["success",p.success],["question",p.question]];
+  const ios = /iPhone|iPad/.test(navigator.userAgent);
+  if (d.next) remember(d.next);
+  render(`<section class="screen slim stack">${back("#/mine","mine")}${statusLine(!fresh())}
+    <div>${badge(p)}<h1>${esc(p.title)}</h1><p class="muted">${esc(p.adult_role)} · ${esc(p.org)} · ${esc(p.duration_label)}</p></div>
+    <strong class="status">${esc(d.status_label)}</strong>${plan(d)}
+    ${d.passport ? passport(d) : ""}
+    ${ui.storageError ? `<p class="error">${tr("storage")}</p>` : ""}
+    ${active(d) ? `<small>${tr("mine_note")} ${tr("private")}</small>
+      <div class="actions">${action("copy")}${action(d.status === "confirmed" ? "cannot" : "cancel","cancel","danger")}</div>` : ""}
+    ${ios ? `<small>${tr("ios")}</small>` : ""}${errorBox}
+    <div class="panel stack">${tasks.map(([k,v]) => `<div><strong>${tr(k)}</strong><div>${esc(v)}</div></div>`).join("")}
+    <div class="notice">${esc(d.safety)}</div></div>${feedback(d)}
+    ${d.next ? group(d.next,"next") : ""}
+    ${!active(d) ? another() : ""}
+    <div class="actions">${active(d) ? "" : action("copy")}${action("forget")}${action("erase","erase","danger")}</div>
+    </section>`,focus);
+}
+async function card(token, background) {
+  const cached = store.cache[token], page = ui.page;
+  if (!background) {
+    if (cached) {
+      const item = store.contacts.find(c => c.token === token);
+      if (item) { item.unread = false; save(); }
+      renderCard(cached, true);
+    }
+    else loading();
   }
-  html += '<div class="stack" style="margin-top:16px">';
-  if (s === "requested" || s === "confirmed") html += '<button class="btn secondary" data-act="refresh" data-token="' + esc(token) + '">' + esc(tr("refresh")) + "</button>";
-  if (s === "declined" || s === "cancelled" || next) html += '<a class="btn" href="#/">' + esc(tr("another")) + "</a>";
-  if (s === "requested" || s === "confirmed") html += '<button class="link" data-act="cancel" data-token="' + esc(token) + '">' + esc(tr("cancel")) + "</button>";
-  html += '<button class="btn danger-link" data-act="erase" data-token="' + esc(token) + '">' + esc(tr("erase")) + "</button></div>";
-  setView(html, !keepScroll);
-  if (!keepFlash) ui.flash = null;
-}
-
-function sendResult(form) {
-  var token = form.getAttribute("data-token");
-  var d = store.cache[token];
-  var doneEl = form.querySelector("input[name=done]:checked");
-  var likedEl = form.querySelector("input[name=liked]:checked");
-  var err = document.getElementById("res-error");
-  if (d.status === "confirmed" && !doneEl) { err.textContent = tr("result_q"); return; }
-  var done = doneEl ? doneEl.value === "1" : d.status !== "not_completed";
-  var body = { done: done, liked: likedEl ? likedEl.value === "1" : null,
-    feedback: document.getElementById("feedback").value.trim() || null, lang: store.lang, exclude: store.tried };
-  var btn = form.querySelector("button[type=submit]"); btn.disabled = true;
-  api("/api/contacts/" + encodeURIComponent(token) + "/result", { method: "POST", body: body }).then(function (r) {
-    ui.next[token] = r.next; remember(r.next);
-    store.cache[token] = r; updateTitle(token, r); save();
-    ui.flash = tr("saved"); renderCard(token, r);
-  }, function (e) { err.textContent = errText(e.code); btn.disabled = false; });
-}
-
-function cardAction(act, token) {
-  if (act === "refresh") { refreshCard(token); return; }
-  if (act === "cancel") {
-    if (!confirm(tr("cancel_confirm"))) return;
-    api("/api/contacts/" + encodeURIComponent(token) + "/cancel?lang=" + store.lang, { method: "POST" }).then(function (d) {
-      store.cache[token] = d; updateTitle(token, d); save(); renderCard(token, d);
-    }, function (e) { alert(errText(e.code)); });
-  }
-  if (act === "erase") {
-    if (!confirm(tr("erase_confirm"))) return;
-    api("/api/contacts/" + encodeURIComponent(token), { method: "DELETE" }).then(function () {
-      store.contacts = store.contacts.filter(function (c) { return c.token !== token; });
-      delete store.cache[token];
-      if (!store.contacts.length) store.nick = "";
-      save(); forgetOffline(token);
-      alert(tr("erased")); location.hash = "#/mine";
-    }, function (e) { alert(errText(e.code)); });
+  try {
+    const d = await reloadContact(token);
+    if (!d) return;
+    if (d.erased) { location.replace("#/mine"); return; }
+    const wasStale = ui.stale;
+    ui.stale = false;
+    if (ui.dirty || ui.busy) return;
+    if (!wasStale && cached && cached.lang === store.lang && cached.updated_at === d.updated_at &&
+        cached.status === d.status && cached.delivery === d.delivery && cached.status_label === d.status_label &&
+        JSON.stringify(cached.probe) === JSON.stringify(d.probe) &&
+        JSON.stringify(cached.passport) === JSON.stringify(d.passport)) return;
+    renderCard(d, !cached);
+  } catch (e) {
+    if (ui.page !== page || ui.busy || ui.dirty) return;
+    ui.stale = true;
+    if (cached) renderCard(cached,false);
+    else failure(e);
   }
 }
 
-// Запись «Паспорта проб»: проба прошла, встречу подтвердил наставник, есть QR для проверки.
-function passportBlock(d) {
-  var p = d.passport;
-  return '<div class="passport"><b>✓ ' + esc(tr("passport_title")) + "</b>" +
-    '<span class="muted">' + esc(p.verified_by_adult ? tr("passport_by_adult") : tr("passport_by_student")) + "</span>" +
-    (d.adult_feedback ? "<p><i>" + esc(tr("adult_feedback")) + ":</i> «" + esc(d.adult_feedback) + "»</p>" : "") +
-    '<a class="btn" href="' + esc(p.url) + '">' + esc(tr("passport_open")) + "</a></div>";
+// При календарном экспорте ссылка остаётся только в файле, для родителей составляем отдельный текст.
+function reminderURL(token) {
+  // Только локальная метка. В чужом браузере нет ключа заявки.
+  const c = store.contacts.find(c => c.token === token);
+  return location.origin + (c ? "/#/reminder/" + c.created : "/#/mine");
 }
-
-// Стереть из кэша service worker сохранённые ответы сервера по этой заявке.
-function forgetOffline(token) {
-  if (!window.caches) return;
-  caches.keys().then(function (keys) {
-    keys.forEach(function (k) {
-      caches.open(k).then(function (cache) {
-        cache.keys().then(function (reqs) {
-          reqs.forEach(function (r) { if (r.url.indexOf(encodeURIComponent(token)) >= 0 || r.url.indexOf(token) >= 0) cache.delete(r); });
-        });
-      });
-    });
-  });
+function calendar() {
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate()+1);
+  tomorrow.setHours(18,0,0,0);
+  const stamp = d => d.toISOString().replace(/[-:]/g,"").slice(0,15)+"Z";
+  const lines = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Synama//Oral//EN","BEGIN:VEVENT",
+    "UID:"+Date.now()+"@synama","DTSTAMP:"+stamp(new Date()),"DTSTART:"+stamp(tomorrow),"DURATION:PT10M",
+    "SUMMARY:"+tr("event"), "DESCRIPTION:"+tr("private")+"\\n"+reminderURL(ui.token),
+    "BEGIN:VALARM","ACTION:DISPLAY","TRIGGER:PT0S","DESCRIPTION:"+tr("event"),"END:VALARM",
+    "END:VEVENT","END:VCALENDAR",""];
+  const body = lines.map(l => l.replace(/(.{32})(?=.)/gu,"$1\r\n ")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([body],{type:"text/calendar;charset=utf-8"}));
+  a.download = "synama.ics"; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
-
-// #/mine
-function viewMine() {
-  var html = '<h1 class="section-title">' + esc(tr("mine_title")) + '</h1><p class="muted">' + esc(tr("mine_note")) + "</p>";
-  var stamps = store.contacts.filter(function (c) { var d = store.cache[c.token]; return d && d.passport; });
-  if (stamps.length) {
-    html += '<div class="passport"><b>✓ ' + esc(tr("passport_title")) + " · " + stamps.length + "</b>" +
-      '<span class="muted">' + esc(tr("passport_note")) + "</span>" +
-      stamps.map(function (c) { var d = store.cache[c.token];
-        return '<a class="list-item" href="' + esc(d.passport.url) + '"><span><b>' + esc(c.title) + "</b></span>" +
-          '<span class="arrow" aria-hidden="true">›</span></a>'; }).join("") + "</div>";
+function parentText(d) {
+  return [d.probe.title, d.probe.org, d.adult_reply, d.probe.where].filter(Boolean).join("\n");
+}
+async function share(text, button, privateLink) {
+  if (!privateLink && navigator.share) {
+    try { await navigator.share({text}); return; }
+    catch (e) { if (e.name === "AbortError") return; }
   }
-  if (!store.contacts.length) html += '<p class="empty">' + esc(tr("mine_empty")) + "</p>";
-  html += store.contacts.map(function (c) {
-    var cached = store.cache[c.token] || {};
-    return '<a class="list-item" href="#/card/' + encodeURIComponent(c.token) + '"><span><b>' + esc(c.title) + "</b>" +
-      '<span class="status ' + esc(cached.status || "") + '" style="margin-top:6px">' + esc(cached.status_label || "…") + "</span></span>" +
-      '<span class="arrow" aria-hidden="true">›</span></a>';
-  }).join("");
-  setView(html);
-  refreshMine();
+  try {
+    await navigator.clipboard.writeText(text);
+    const label = button.textContent;
+    button.textContent = tr("copied");
+    setTimeout(() => button.textContent = label,2000);
+  } catch (_) { window.prompt(tr("manual_copy"), text); }
 }
-
-// Свежие статусы и тексты на выбранном языке: ответ взрослого виден в списке без захода в карточку.
-var mineRefreshing = false;
-function refreshMine() {
-  if (mineRefreshing || !store.contacts.length) return;
-  mineRefreshing = true;
-  var jobs = store.contacts.map(function (c) {
-    return api("/api/contacts/" + encodeURIComponent(c.token) + "?lang=" + store.lang).then(function (d) {
-      var old = store.cache[c.token] || {};
-      store.cache[c.token] = d; updateTitle(c.token, d);
-      return old.status !== d.status || old.status_label !== d.status_label || old.probe && d.probe && old.probe.title !== d.probe.title;
-    }, function () { return false; });
-  });
-  Promise.all(jobs).then(function (changed) {
-    mineRefreshing = false; save();
-    if (changed.some(Boolean) && location.hash === "#/mine") viewMine();
-  });
-}
-
-// ---------- маршрутизация и события ----------
-function route() {
-  var parts = location.hash.replace(/^#\/?/, "").split("/");
-  var view = parts[0], arg = parts[1] ? decodeURIComponent(parts[1]) : null;
-  if (view === "results") viewResults();
-  else if (view === "request" && arg) { if (parts[2] === "qr") ui.source = "qr"; viewRequest(arg); }
-  else if (view === "card" && arg) viewCard(arg);
-  else if (view === "mine") viewMine();
-  else viewHome();
-}
-
-document.addEventListener("click", function (e) {
-  var t = e.target.closest("button, a");
-  if (!t) return;
-  if (t.id === "lang") {
-    store.lang = store.lang === "ru" ? "kk" : "ru"; save();
-    // Тексты проб приходят с сервера на нужном языке — перезапрашиваем.
-    ui.probes = {}; ui.next = {};
-    if (ui.results && ui.lastQuery) {
-      api("/api/probes" + ui.lastQuery.replace(/lang=\w+/, "lang=" + store.lang)).then(function (d) {
-        ui.results = d.items; remember(d.items); route();
-      }, route);
-    } else route();
-    return;
+async function mutate(act, btn) {
+  const token = ui.token, page = ui.page;
+  const d = store.cache[token];
+  const path = contactPath(token);
+  if (act === "erase_all" && !confirm(tr("all_confirm"))) return;
+  if (act === "cancel" && !confirm(tr(d.status === "confirmed" ? "meeting_confirm" : "cancel_confirm"))) return;
+  if (["forget","erase"].includes(act) && !confirm(tr(act+"_confirm"))) return;
+  if (act === "result" && d.status === "confirmed" && ui.drafts.result == null) {
+    $("res-error").textContent = tr("result"); return;
   }
-  if (t.hasAttribute("data-interest")) {
-    ui.interest = t.getAttribute("data-interest");
-    pressOnly("[data-interest]", t);
-  } else if (t.hasAttribute("data-grade")) {
-    store.grade = +t.getAttribute("data-grade"); save();
-    pressOnly("[data-grade]", t);
-  } else if (t.hasAttribute("data-hours")) {
-    store.maxHours = t.getAttribute("data-hours") ? +t.getAttribute("data-hours") : null; save();
-    pressOnly("[data-hours]", t);
-  } else if (t.hasAttribute("data-act")) {
-    cardAction(t.getAttribute("data-act"), t.getAttribute("data-token"));
+  ui.busy = true; btn.disabled = true;
+  delete ui.loading[token]; warn("");
+  try {
+    if (act === "erase_all") {
+      ui.loading = {};
+      const list = store.contacts.slice();
+      for (const c of list) {
+        await api(contactPath(c.token), "DELETE");
+        removeLocal(c.token);
+      }
+      store.grade = store.interest = store.maxHours = null; store.tried = []; store.cache = {};
+      save(); ui.filter = "all";
+      if (ui.page === page) mine();
+    } else if (act === "forget" || act === "erase") {
+      if (act === "erase") await api(path, "DELETE");
+      removeLocal(token);
+      if (ui.page === page) location.replace("#/mine");
+    } else {
+      const result = act === "result";
+      const response = result ? await api(path+"/result","POST",{
+        done: d.status === "confirmed" ? !!ui.drafts.result : d.status !== "not_completed",
+        liked: ui.drafts.liked == null ? null : !!ui.drafts.liked,
+        feedback:$("feedback").value.trim() || null, exclude:store.tried.slice(-50), lang:store.lang
+      }) : await api(path+"/cancel?lang="+store.lang,"POST");
+      put(token,response,true);
+      if (ui.page === page) {
+        ui.drafts = {}; ui.dirty = ui.stale = false; renderCard(response,true);
+      }
+    }
+  } catch (e) {
+    if (ui.page !== page) return;
+    if (act === "erase_all") { entries(); warn(tr("failed")); }
+    else if (act === "result") $("res-error").textContent = err(e);
+    else warn(err(e));
+  } finally { ui.busy = false; btn.disabled = false; }
+}
+function about(privacy) {
+  const steps = privacy ? ["privacy_note","privacy_share","privacy_erase","mine_note"] :
+    ["step_one","step_two","step_three","examples_note"];
+  render(`<section class="screen slim">${back()}<h1>${tr(privacy ? "privacy" : "how")}</h1>
+    <div class="panel stack">${steps.map((s,i) => `<div class="step"><b>${i+1}</b>${tr(s)}</div>`).join("")}
+    <a href="#/" class="cta">${tr("home")}${icon("arrow")}</a></div></section>`);
+}
+function route(keepDrafts) {
+  if (keepDrafts !== true) { ui.drafts = {}; ui.dirty = false; }
+  const [view,arg,origin] = location.hash.replace(/^#\/?/,"").split("/");
+  ui.page++; ui.token = null;
+  ui.nav = ["mine","card"].includes(view) ? "mine" : "home";
+  if (view === "reminder") {
+    const local = store.contacts.find(c => String(c.created) === arg);
+    location.replace(local ? "#/card/" + local.token : "#/mine");
+  } else if (view === "results") results();
+  else if (view === "request" && /^[a-zA-Z0-9_-]{1,64}$/.test(arg || "")) request(arg,origin === "qr");
+  else if (view === "card" && /^[\w-]{12,80}$/.test(arg || "")) {
+    ui.token = arg; card(arg);
+  } else if (view === "mine") mine();
+  else if (view === "privacy" || view === "about") about(view === "privacy");
+  else home();
+}
+function refresh() {
+  if (ui.busy || ui.sending) return;
+  if (ui.token && !ui.dirty) card(ui.token,true);
+  else if ($("entries") || $("updates")) refreshMine();
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b || ui.busy || ui.sending) return;
+  const {lang, pick, value, act} = b.dataset;
+  if (lang && store.lang !== lang) {
+    store.lang = lang; ui.probes = Object.create(null); save(); header(); route(true);
+  } else if (pick) {
+    b.parentElement.querySelectorAll("button").forEach(el => el.setAttribute("aria-pressed",el === b));
+    warn("");
+    if (pick === "filter") { ui.filter = value; entries(); }
+    else if (pick === "result" || pick === "liked") {
+      ui.dirty = true; ui.drafts[pick] = +value; $("res-error").textContent = "";
+    } else {
+      store[pick] = pick === "interest" ? value : +value || null; save();
+    }
+  } else if (act) {
+    const d = store.cache[ui.token];
+    if (act === "refresh") { ui.dirty = false; route(true); }
+    else if (act === "invite") share(location.origin+"/partner?lang="+store.lang,b);
+    else if (act === "copy") share(location.origin+"/#/card/"+ui.token,b,true);
+    else if (act === "parents") share(parentText(d),b);
+    else if (act === "passport") share(location.origin+passportLink(d),b);
+    else if (act === "remind") calendar();
+    else if (interests.includes(act)) {
+      store.interest = act; save();
+      if (location.hash === "#/results") route(); else location.hash = "#/results";
+    } else mutate(act,b);
   }
 });
-
-function pressOnly(selector, el) {
-  var all = document.querySelectorAll(selector);
-  for (var i = 0; i < all.length; i++) all[i].setAttribute("aria-pressed", String(all[i] === el));
-  var err = document.getElementById("pick-error"); if (err) err.textContent = "";
-}
-
-document.addEventListener("submit", function (e) {
+app.addEventListener("submit", e => {
   e.preventDefault();
-  if (e.target.id === "pick") findProbes();
-  else if (e.target.id === "request") sendRequest(e.target);
-  else if (e.target.id === "result") sendResult(e.target);
+  if (ui.busy || ui.sending) return;
+  if (e.target.id === "pick") {
+    const key = !store.interest ? "interest" : !store.grade ? "grade" : "";
+    if (key) {
+      warn(tr("need_" + key)); app.querySelector('[data-pick="'+key+'"]').focus();
+    } else location.hash = "#/results";
+  } else if (e.target.id === "result") mutate("result", e.target.querySelector("[type=submit]"));
 });
-
-window.addEventListener("hashchange", route);
-window.addEventListener("online", function () { if (location.hash.indexOf("#/card/") === 0) route(); });
-
-// Установка на главный экран (Android Chrome).
-var installEvt = null;
-window.addEventListener("beforeinstallprompt", function (e) {
-  e.preventDefault(); installEvt = e;
-  var b = document.getElementById("install"); b.textContent = tr("install"); b.hidden = false;
+app.addEventListener("input",e => {
+  ui.drafts[e.target.id] = e.target.value;
+  if (e.target.id === "feedback") ui.dirty = true;
 });
-document.getElementById("install").addEventListener("click", function () {
-  if (!installEvt) return;
-  installEvt.prompt(); installEvt = null; this.hidden = true;
+on("beforeinstallprompt",e => { e.preventDefault(); ui.install = e; header(); });
+$("install").onclick = () => {
+  if (ui.install) { ui.install.prompt(); ui.install = null; header(); }
+};
+// Открытая вкладка не должна вернуть удалённые в соседней вкладке данные.
+on("storage", e => {
+  if (e.key !== STORE_KEY && e.key !== null) return;
+  const next = JSON.parse(e.newValue || "{}");
+  const cache = next.cache || {};
+  const removed = ui.token && store.cache[ui.token] && !cache[ui.token];
+  Object.keys(store.cache).forEach(token => { if (!cache[token]) delete ui.loading[token]; });
+  store.contacts = next.contacts || []; store.cache = cache;
+  store.nick = next.nick || ""; store.tried = next.tried || [];
+  if (removed) { ui.drafts = {}; location.replace("#/mine"); return; }
+  if (ui.token && cache[ui.token] && !ui.dirty && !ui.busy && cache[ui.token].lang === store.lang)
+    renderCard(cache[ui.token],false);
+  if ($("nick") && !store.nick && !ui.drafts.nick) $("nick").value = "";
+  header(); notice(); entries();
 });
-
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });
-}
-
+on("hashchange",route);
+on("online",refresh); on("focus",refresh);
+document.addEventListener("visibilitychange",() => { if (!document.hidden) refresh(); });
+if ("serviceWorker" in navigator) on("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
 route();
